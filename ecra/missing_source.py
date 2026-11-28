@@ -8,6 +8,7 @@ no negative evidence: every exported name remains possibly referenced.
 import hashlib
 import re
 import subprocess
+from collections import Counter, defaultdict
 
 
 _OUTPUT_OPTIONS = {'-o', '-MF', '-MT', '-MQ', '-MJ', '-serialize-diagnostics'}
@@ -71,6 +72,29 @@ def preprocess_failed_units(facts):
         rows.append(row)
     facts['failed_tu_preprocessing'] = rows
     return rows
+
+
+def archived_preprocessing(facts, variant):
+    """Retain all probes and deny negative evidence for unidentified variants."""
+    def identity(row):
+        return row.get('source_file') or row.get('file'), row.get('tu_id')
+
+    needed = Counter(identity(unit) for unit in facts['translation_units'] if unit.get('parse_status') == 'FAILED')
+    by_unit = defaultdict(list)
+    for row in facts.get('failed_tu_preprocessing', ()):
+        by_unit[identity(row)].append(row)
+    captured = []
+    for (file, tu_id), count in needed.items():
+        probes = by_unit[file, tu_id]
+        captured.extend(dict(row, source_file=file, variant=variant) for row in probes)
+        if (count != 1 or len(probes) != 1) and all(row.get('status') == 'COMPLETE' for row in probes):
+            # A second record with the same (or absent) identity cannot prove
+            # which original command it describes. Keep the raw positives.
+            gap = dict(source_file=file, tu_id=tu_id, status='UNAVAILABLE', variant=variant)
+            if count != 1 or len(probes) > 1:
+                gap['reason'] = '原归档的失败 TU 与预处理记录无法按编译变体一一对应'
+            captured.append(gap)
+    return captured
 
 
 def may_reference(facts, file, name):

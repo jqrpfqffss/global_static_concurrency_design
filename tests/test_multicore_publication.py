@@ -123,6 +123,25 @@ class MulticorePublicationTests(unittest.TestCase):
                          [dict(source_file='missing.c', tu_id='lost', status='UNAVAILABLE', variant=variant)])
         self.assertEqual(report['run_status'], 'INCOMPLETE')
 
+    def test_legacy_failed_variants_cannot_overwrite_unavailable_evidence(self):
+        from ecra.missing_source import archived_preprocessing, may_reference
+        facts = copy.deepcopy(self.facts)
+        facts['unknowns'].append(dict(kind='PARSE_FAILED', file='same.c'))
+        for macro in ('ONE', 'TWO'):
+            facts['translation_units'].append(dict(source_file='same.c', parse_status='FAILED',
+                                                  original_arguments=['cc', '-D'+macro, 'same.c']))
+        facts['failed_tu_preprocessing'] = [dict(source_file='same.c', status='UNAVAILABLE'),
+                                            dict(source_file='same.c', status='COMPLETE', identifiers=['unrelated'])]
+        write_json(self.folders[1]/'facts.json', facts)
+        merged, report = multicore.combine(self.root, self.inputs[1:], self.regions, self.data/'scans'/'partial-variants')
+        self.assertEqual(report['coverage']['translation_units_failed'], 2)
+        self.assertEqual([row['status'] for row in merged['failed_tu_preprocessing']], ['UNAVAILABLE', 'COMPLETE'])
+        self.assertTrue(may_reference(merged, 'same.c', 'mailbox'))
+        facts['failed_tu_preprocessing'][0] = dict(source_file='same.c', status='COMPLETE', identifiers=['other'])
+        probes = archived_preprocessing(facts, 'CM4')
+        self.assertEqual([row['identifiers'] for row in probes if row['status']=='COMPLETE'], [['other'], ['unrelated']])
+        self.assertTrue(may_reference(dict(failed_tu_preprocessing=probes), 'same.c', 'mailbox'))
+
     def test_firmware_relative_existing_and_incompatible_output_rejected(self):
         before=self.snapshot_inputs()
         for out in [Path('results/multicore'),self.root/'scans'/'bad',self.base/'bad-structure']:

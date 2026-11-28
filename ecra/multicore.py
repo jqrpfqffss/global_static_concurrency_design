@@ -10,6 +10,7 @@ from pathlib import Path
 from .analysis import analyze, TABLES
 from .common import read_json, write_json
 from .config import load_config
+from .missing_source import archived_preprocessing
 
 
 def elf_objects(path):
@@ -96,13 +97,7 @@ def _assemble(root, inputs, regions, elf_paths=None, *, _fixed_inputs=None):
             roots = [fmap[b['function_id']] for b in facts['context_bindings'] if b['context_id'] == c['id'] and b['call_depth'] == 0]
             cfg['contexts'].append(dict(c, id=variant + ':' + c['id'], functions=roots, core=source_cfg['project']['core']))
         units.extend(dict(u, variant=variant) for u in facts['translation_units'])
-        archived_probes = {(row.get('source_file'), row.get('tu_id')): row
-                           for row in facts.get('failed_tu_preprocessing', [])}
-        for unit in facts['translation_units']:
-            if unit.get('parse_status') == 'FAILED':
-                file, tu_id = unit.get('source_file'), unit.get('tu_id')
-                row = archived_probes.get((file, tu_id), dict(source_file=file, tu_id=tu_id, status='UNAVAILABLE'))
-                combined['failed_tu_preprocessing'].append(dict(row, variant=variant))
+        combined['failed_tu_preprocessing'].extend(archived_preprocessing(facts, variant))
     combined['variables'] = list(objects.values())
     combined['translation_units'] = units
     coverage = dict(project_root=str(root), translation_units_failed=sum(u['parse_status'] == 'FAILED' for u in units),

@@ -109,7 +109,27 @@ def main():
         page.get_by_role('link',name='数据与共享',exact=True).click()
         page.get_by_role('combobox',name='完整包压缩').select_option('deflate')
         page.get_by_role('button',name='导出标准完整包',exact=True).click()
-        expect(page.get_by_role('button',name='打开结果包所在目录',exact=False)).to_be_visible(timeout=45000)
+        # Compression, checksums and SQLite verification are separate real
+        # stages. Record movement and surface a failed/stalled job immediately.
+        samples=receipt['export_progress']=[]
+        started=last_change=time.monotonic()
+        previous=None
+        while time.monotonic()-started<360 and time.monotonic()-last_change<90:
+            request=urllib.request.Request(base+'/api/export-jobs',headers={'X-ECRA-Session':info['token']})
+            with urllib.request.urlopen(request,timeout=15) as response:
+                jobs=json.load(response)['items']
+            if jobs:
+                job=jobs[0]
+                mark=(job['state'],job['stage'],job.get('completed'),job.get('total'),job.get('unit'))
+                if mark!=previous:
+                    last_change=time.monotonic();previous=mark
+                    samples.append(dict(seconds=round(last_change-started,2),state=mark[0],stage=mark[1],
+                                        completed=mark[2],total=mark[3],unit=mark[4]))
+                if job['state']=='COMPLETE':break
+                if job['state']!='RUNNING':raise AssertionError((job['state'],job.get('error')))
+            page.wait_for_timeout(500)
+        else:raise AssertionError(('export stopped progressing',samples[-3:]))
+        expect(page.get_by_role('button',name='打开结果包所在目录',exact=False)).to_be_visible(timeout=15000)
         exports=list((expected/'exports').glob('*.ecra-report'))
         assert len(exports)==1 and exports[0].is_file()
         expect(page.get_by_text(str(exports[0]),exact=True)).to_be_visible()
