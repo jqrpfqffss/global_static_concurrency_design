@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { api } from './api'
+import { api, canSaveAs, download, saveExportAs } from './api'
 import { exportJobs, exportWake } from './exportJobs'
 
-const error = ref(''), expanded = ref(false), opening = ref(''), collapsed = ref(false)
+const error = ref(''), saveError = ref(''), saving = ref(''), expanded = ref(false), opening = ref(''), collapsed = ref(false)
 const active = (job: any) => ['RUNNING', 'CANCELLING'].includes(job.state)
 const visible = computed(() => expanded.value ? exportJobs.value : exportJobs.value.filter(active).length ? exportJobs.value.filter(active) : exportJobs.value.slice(0, 1))
 let timer: ReturnType<typeof setTimeout> | undefined, disposed = false, reading = false
@@ -14,6 +14,15 @@ async function openLocation(job: any) {
   try { await api('/exports/'+encodeURIComponent(job.result.filename)+'/show', 'POST', {}) }
   catch (e: any) { error.value = '无法打开结果包所在目录：' + e.message }
   finally { opening.value = '' }
+}
+async function saveFile(job: any, chooseLocation: boolean) {
+  saving.value = job.id; saveError.value = ''
+  try {
+    const save = chooseLocation ? saveExportAs : download
+    await save(job.result.download, job.result.filename)
+  } catch (e: any) {
+    if (e.name !== 'AbortError') saveError.value = '保存 ' + job.result.filename + ' 失败：' + e.message + '。可重新选择位置，已生成的结果包仍可使用。'
+  } finally { saving.value = '' }
 }
 async function poll() {
   if (disposed || reading) return
@@ -41,6 +50,7 @@ onUnmounted(() => { disposed = true; clearTimeout(timer) })
     <div class="actions"><strong>导出进度</strong><button v-if="collapsed" @click="collapsed = false">显示导出进度</button><template v-else><button v-if="exportJobs.length > 1" @click="expanded = !expanded">{{ expanded ? '收起导出记录' : '查看导出记录' }}</button><button @click="poll">更新进度</button><button @click="collapsed = true">隐藏导出进度</button></template></div>
     <template v-if="!collapsed">
     <p v-if="error" role="alert" class="banner error">{{ error }}</p>
+    <p v-if="saveError" role="alert" class="banner error">{{ saveError }}</p>
     <article v-for="job in visible" :key="job.id">
       <p class="identity">{{ job.scan_id }} · {{ job.kind === 'full' ? '标准完整包' : '人工确认增量' }}</p>
       <p role="status">{{ active(job) ? job.message : job.state === 'COMPLETE' ? '导出完成' : job.error || job.message }} · 已用时 {{ duration(job.elapsed_seconds) }}</p>
@@ -57,6 +67,8 @@ onUnmounted(() => { disposed = true; clearTimeout(timer) })
         <progress :max="100" :value="100" aria-label="导出进度" />
         <p v-if="job.result.compression_fallback">为保证正常导入，已使用快速压缩。</p>
         <p class="identity">{{ job.result.path || job.result.filename }}</p>
+        <button :disabled="!!saving" @click="saveFile(job,false)">下载结果包</button>
+        <button v-if="canSaveAs" :disabled="!!saving" @click="saveFile(job,true)">另存为…</button>
         <button :disabled="opening === job.id" @click="openLocation(job)">打开结果包所在目录（{{ size(job.result.bytes) }}）</button>
       </template>
     </article>

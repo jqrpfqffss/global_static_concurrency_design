@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import time
 import traceback
@@ -147,6 +148,11 @@ def run(args):
                 page.get_by_label('依据 / 修改或撤销理由', exact=True).fill('中断和主路径均访问该对象，保留现场核对。')
                 button('暂无法确认').click()
                 expect(page.locator('.activity')).to_have_count(0)
+                with sqlite3.connect((db.parent/'reviews.db').as_uri()+'?mode=ro', uri=True) as conn:
+                    events = conn.execute('SELECT event_id, payload FROM events').fetchall()
+                assert len(events) == 1 and 'ECRA 验收' in json.dumps(json.loads(events[0][1]), ensure_ascii=False)
+                event_id = events[0][0]
+                passed('human_decision_committed')
                 capture('04-human-review')
                 for idx, name in enumerate(('项目概览', '工程配置', '扫描任务', '变量与风险', '覆盖与诊断',
                                             'OpenCode 复核', '人工确认', '历史与对比', '数据与共享', '设置与验收状态')):
@@ -155,9 +161,8 @@ def run(args):
                 passed('navigated_all_pages_with_published_scan')
                 nav('数据与共享')
                 button('导出标准完整包').click()
-                link = page.locator('a[download]').filter(visible=True).first
                 with page.expect_download(timeout=90000) as transfer:
-                    link.click(timeout=90000)
+                    button('下载结果包').first.click(timeout=90000)
                 destination = (args.export_dir or evidence).resolve()
                 destination.mkdir(parents=True, exist_ok=True)
                 exported = destination / (scan_id + '.ecra-report')
@@ -165,6 +170,7 @@ def run(args):
                 with zipfile.ZipFile(exported) as packet:
                     assert packet.testzip() is None
                     assert any(Path(p).name == 'scan.db' for p in packet.namelist())
+                    assert any(Path(p).name == 'reviews.db' for p in packet.namelist())
                 result['export'] = str(exported)
                 passed('full_export_download_and_zip_integrity')
                 before = hashlib.sha256(db.read_bytes()).hexdigest()
@@ -178,6 +184,9 @@ def run(args):
                 page.locator('.symbol').filter(has_text=args.symbol).first.click()
                 expect(page.locator('.detail-heading h2')).to_have_text(args.symbol)
                 assert hashlib.sha256(db.read_bytes()).hexdigest() == before
+                with sqlite3.connect((db.parent/'reviews.db').as_uri()+'?mode=ro', uri=True) as conn:
+                    assert conn.execute('SELECT event_id FROM events').fetchall() == [(event_id,)]
+                expect(page.locator('.conclusion')).to_contain_text('暂无法确认')
                 capture('05-reopened')
                 passed('reopened_saved_scan_with_same_static_database')
             assert not result['page_errors'], result['page_errors']

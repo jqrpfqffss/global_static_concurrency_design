@@ -3,10 +3,11 @@
     [string]$CacheDir = (Join-Path $PSScriptRoot '.tools-cache'),
     [string]$PythonSource, [string]$CMakeSource, [string]$NinjaSource,
     [string]$MinGWSource, [string]$MinGWMakeSource, [string]$ArmGccSource,
-    [string]$PipWheelSource, [string]$VcRuntimeSource, [string]$GitSource, [switch]$SkipZip
+    [string]$PipWheelSource, [string]$VcRuntimeSource, [string]$GitSource, [switch]$SkipZip, [switch]$ZipOnly
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if ($SkipZip -and $ZipOnly) { throw 'Choose -SkipZip for a directory or -ZipOnly for an archive.' }
 if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitOperatingSystem) { throw 'Windows x64 required.' }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $sources = Import-PowerShellDataFile -Path (Join-Path $PSScriptRoot 'config/portable_sources.psd1')
@@ -304,6 +305,7 @@ try {
         $candidate = Join-Path $stage 'ECRA-Portable.candidate.zip'
         if (Test-Path -LiteralPath $candidate) { throw "Previous failed candidate exists: $candidate" }
         [IO.Compression.ZipFile]::CreateFromDirectory($bundle,$candidate,[IO.Compression.CompressionLevel]::Optimal,$true)
+        $archiveSha = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash
         # Extracted acceptance files (including local Junctions) remain in evidence.
         $zipCheck = Join-Path $evidence 'zip-check'
         if (Test-Path -LiteralPath $zipCheck) { throw "Acceptance extraction already exists: $zipCheck" }
@@ -318,11 +320,13 @@ try {
                 (Join-Path $extracted 'validate_portable.py'),'--bundle',$extracted,'--work',(Join-Path $evidence 'zip-extracted'))
     }
     $publishArgs = @('-B',(Join-Path $PSScriptRoot 'scripts/publish_portable.py'),'--bundle',$bundle,'--output',$outputRoot)
-    if (-not $SkipZip) { $publishArgs += @('--archive',$candidate) }
+    if (-not $SkipZip) { $publishArgs += @('--archive',$candidate,'--expected-sha256',$archiveSha) }
+    if ($ZipOnly) { $publishArgs += '--zip-only' }
     $publication = Invoke-Checked "Publish verified release to '$outputRoot'" $python $publishArgs
     $publication | Set-Content -LiteralPath (Join-Path $evidence 'publication.json') -Encoding UTF8
     $published = $publication | ConvertFrom-Json
-    Write-Host "Portable acceptance passed: $($published.bundle)"
+    Write-Host "Portable acceptance passed. Evidence: $evidence"
+    if (-not $ZipOnly) { Write-Host "Directory: $($published.bundle)" }
     if (-not $SkipZip) { Write-Host "ZIP: $($published.zip)  SHA-256: $($published.sha256)" }
 } catch {
     $message = "Portable build FAILED: $_"

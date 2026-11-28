@@ -49,13 +49,28 @@ export function upload(path: string, file: File, options: UploadOptions = {}): P
     request.send(file)
   })
 }
-export async function download(path: string, filename: string) {
+async function downloadUrl(path: string) {
   if (!/^\/api\/download\/[a-f0-9]{32}\.ecra-(?:report|review-delta)$/.test(path)) throw new Error('导出文件地址无效，请重新导出')
   const grant = await api(path.slice(4) + '/ticket', 'POST')
   const url = new URL(grant.download, location.origin)
   if (url.origin !== location.origin || !/^\/export-download\/[A-Za-z0-9_-]{43}$/.test(url.pathname) || url.search || url.hash) throw new Error('下载地址不属于本机会话')
-  const anchor = document.createElement('a'); anchor.href = url.href; anchor.download = filename
+  return url.href
+}
+export async function download(path: string, filename: string) {
+  const anchor = document.createElement('a'); anchor.href = await downloadUrl(path); anchor.download = filename
   document.body.append(anchor); anchor.click(); anchor.remove()
+}
+type SavePicker = (options: { suggestedName: string }) => Promise<{ createWritable(): Promise<WritableStream<Uint8Array>> }>
+const picker = (window as Window & { showSaveFilePicker?: SavePicker }).showSaveFilePicker
+export const canSaveAs = typeof picker === 'function'
+export async function saveExportAs(path: string, filename: string) {
+  if (!picker) return download(path, filename)
+  const handle = await picker.call(window, { suggestedName: filename })
+  const response = await fetch(await downloadUrl(path))
+  if (!response.ok || !response.body) throw new Error('读取已生成的结果包失败，请重新下载')
+  // pipeTo aborts the temporary writable on a read/write failure. The picker
+  // commits the destination only after the complete response closes the stream.
+  await response.body.pipeTo(await handle.createWritable())
 }
 const labels: Record<string, string> = {
   CONFIRMED:'确认并发风险',LIKELY:'疑似并发风险',SAFE:'安全（当前证据）',NOT_REQUIRED:'无需人工确认',INVENTORY:'盘点对象（无人工待办）',RISK:'风险 / 疑似',REVIEWED_SAFE:'OpenCode确认条件下安全',FALSE_POSITIVE:'OpenCode确认静态误报',

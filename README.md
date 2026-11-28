@@ -100,6 +100,8 @@ Diff 只分析所选分支/tag 的固定提交；暂存、未暂存和未跟踪�
 
 **系统安装的 Python 不决定便携包版本。** 准备和打包脚本使用缓存中的嵌入式 Python 3.10.9 与匹配的 cp310 依赖 wheel。不要只修改版本号；更换便携 Python 需要同步调整运行时、路径文件及依赖 wheel，并重新通过实际自检。
 
+只往交付目录写入 ZIP 和 SHA-256 收据时，加 `-ZipOnly`。未压缩目录和解压后的 ZIP 都会在此次打包自己的工作目录中执行自检。只需要未压缩工具目录时，可用 `-SkipZip`。Studio 的“数据与共享”在导出完成后可下载结果包；支持系统文件选择器的浏览器还可使用“另存为…”直接选盘符和文件名。这些交付位置独立于日常扫描数据位置。
+
 ### 准备新增 Git 资产或从零准备缓存
 
 先在可联网的新电脑运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\prepare_portable_cache.ps1`，复用通过收据校验的资产，补齐 MinGit、Python、CMake、Ninja、ARM GNU Toolchain、pip wheel 和 `requirements.txt` 的依赖 wheel 到 `.tools-cache/`，再按上面的步骤执行 `-OfflineCheck` 和离线打包。若需要保留四个工具的原始 ZIP，在准备时加 `-ForceArchives`；默认也可复用完整解压缓存。已有其他本地工具目录或 ZIP 时，可向打包脚本传入 `-PythonSource`、`-CMakeSource`、`-NinjaSource`、`-ArmGccSource`，pip wheel 可用 `-PipWheelSource` 指定。
