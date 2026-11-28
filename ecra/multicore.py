@@ -38,7 +38,7 @@ def elf_objects(path):
 
 def _assemble(root, inputs, regions, elf_paths=None, *, _fixed_inputs=None):
     combined = {k: [] for k in TABLES}
-    combined.update(pointer_model_applied=True, linked_objects=[])
+    combined.update(pointer_model_applied=True, linked_objects=[], failed_tu_preprocessing=[])
     cfg = copy.deepcopy(_fixed_inputs[0][0]) if _fixed_inputs is not None else load_config(root, inputs[0][1])[0]
     cfg['contexts'], cfg['call_edges'] = [], []
     cfg['analysis']['auto_contexts'] = False
@@ -88,21 +88,29 @@ def _assemble(root, inputs, regions, elf_paths=None, *, _fixed_inputs=None):
                 row = copy.deepcopy(item)
                 if row.get('symbol_id'):
                     row['symbol_id'] = idmap[row['symbol_id']]
-                if row.get('function_id'):
-                    row['function_id'] = fmap.get(row['function_id'], variant + '::' + row['function_id'])
+                for key_name in ('function_id', 'target_function_id'):
+                    if row.get(key_name):
+                        row[key_name] = fmap.get(row[key_name], variant + '::' + row[key_name])
                 combined[key].append(row)
         for c in facts['contexts']:
             roots = [fmap[b['function_id']] for b in facts['context_bindings'] if b['context_id'] == c['id'] and b['call_depth'] == 0]
             cfg['contexts'].append(dict(c, id=variant + ':' + c['id'], functions=roots, core=source_cfg['project']['core']))
         units.extend(dict(u, variant=variant) for u in facts['translation_units'])
+        archived_probes = {(row.get('source_file'), row.get('tu_id')): row
+                           for row in facts.get('failed_tu_preprocessing', [])}
+        for unit in facts['translation_units']:
+            if unit.get('parse_status') == 'FAILED':
+                file, tu_id = unit.get('source_file'), unit.get('tu_id')
+                row = archived_probes.get((file, tu_id), dict(source_file=file, tu_id=tu_id, status='UNAVAILABLE'))
+                combined['failed_tu_preprocessing'].append(dict(row, variant=variant))
     combined['variables'] = list(objects.values())
     combined['translation_units'] = units
-    coverage = dict(translation_units_failed=sum(u['parse_status'] == 'FAILED' for u in units),
+    coverage = dict(project_root=str(root), translation_units_failed=sum(u['parse_status'] == 'FAILED' for u in units),
                     translation_units_partial=sum(u['parse_status'] == 'PARTIAL' for u in units),
                     translation_units_total=len(units), unlisted_sources=[])
     coverage['translation_units_parsed'] = sum(u['parse_status'] == 'PARSED' for u in units)
     coverage['parse_coverage_percent'] = round(100*(coverage['translation_units_parsed'] + coverage['translation_units_partial'])/max(1,len(units)),2)
-    report = analyze(combined, cfg, coverage)
+    report = analyze(combined, cfg, coverage, root=root, derived_from_archives=True)
     for finding in report['findings']:
         if len(cross.get(finding.get('symbol_id'), set())) > 1:
             finding['rules'] = sorted(set(finding['rules']) | {'GS-CROSS-CORE'})

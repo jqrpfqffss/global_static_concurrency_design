@@ -102,6 +102,27 @@ class MulticorePublicationTests(unittest.TestCase):
         self.assertTrue((out/'manifest.json').is_file());self.assertEqual(receipt['scan_id'],out.name)
         for folder in self.folders:self.assertFalse((folder.parent/'latest-scan.json').exists())
 
+    def test_cmake_merge_uses_archived_scope_and_never_repreprocesses_failed_units(self):
+        variant, config_path = self.inputs[1]
+        config = json.loads(config_path.read_text('utf-8'))
+        config['analysis'].update(compile_database='auto', cmake=dict(generator='Ninja', build=True),
+                                  include_dirs=['.'])
+        write_json(config_path, config)
+        facts = copy.deepcopy(self.facts)
+        facts['translation_units'].append(dict(source_file='missing.c', tu_id='lost', parse_status='FAILED',
+                                              directory=str(self.root), original_arguments=['cc', '-c', 'missing.c']))
+        facts['unknowns'].append(dict(kind='PARSE_FAILED', file='missing.c'))
+        (self.root / 'missing.c').write_text('int changed_since_capture;', 'utf-8')
+        write_json(self.folders[1] / 'facts.json', facts)
+        with patch('ecra.missing_source.preprocess_failed_units', side_effect=AssertionError('live input used')):
+            combined, report = multicore.combine(self.root, [(variant, config_path)], self.regions,
+                                                  self.data / 'scans' / 'frozen')
+        self.assertEqual(report['coverage']['project_root'], str(self.root))
+        self.assertEqual({row['name'] for row in combined['variables']}, {'mailbox', 'private_value'})
+        self.assertEqual(combined['failed_tu_preprocessing'],
+                         [dict(source_file='missing.c', tu_id='lost', status='UNAVAILABLE', variant=variant)])
+        self.assertEqual(report['run_status'], 'INCOMPLETE')
+
     def test_firmware_relative_existing_and_incompatible_output_rejected(self):
         before=self.snapshot_inputs()
         for out in [Path('results/multicore'),self.root/'scans'/'bad',self.base/'bad-structure']:

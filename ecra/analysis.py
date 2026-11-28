@@ -996,7 +996,7 @@ def compact_conflict_pair_storage(records):
             not pair.get('may_concurrent'), not pair.get('has_write_conflict'), pair['conflict_id']))
 
 
-def analyze(facts, cfg, coverage, root=None, source_reader=None):
+def analyze(facts, cfg, coverage, root=None, source_reader=None, *, derived_from_archives=False):
     if any(u['kind'] in {'SOURCE_CHANGED_DURING_SCAN', 'HEADER_CHANGED_DURING_SCAN'} for u in facts['unknowns']):
         raise ValueError('源码在扫描期间发生变化；无法对不一致快照作安全证明，请重新扫描。')
     from .scan_diagnostics import start_stage
@@ -1004,7 +1004,8 @@ def analyze(facts, cfg, coverage, root=None, source_reader=None):
     project_root = Path(root or coverage.get('project_root', Path.cwd()))
     read_source = source_reader or Path.read_text
     from .missing_source import preprocess_failed_units, complete_identifiers
-    preprocess_failed_units(facts)
+    if not derived_from_archives:
+        preprocess_failed_units(facts)
     # Assembly startup/vector references are possible entries, not C callers.
     # Match whole identifiers conservatively across every branch. Macro/include
     # expansion is not implemented, so those sources retain an explicit gap.
@@ -1016,7 +1017,7 @@ def analyze(facts, cfg, coverage, root=None, source_reader=None):
     for f in facts['functions']:
         if f.get('linkage') == 'EXTERNAL':
             functions_by_name[f['name']].append(f['function_id'])
-    for file in coverage.get('assembly_sources', []):
+    for file in (() if derived_from_archives else coverage.get('assembly_sources', [])):
         try:
             source = read_source(project_root / file,encoding='utf-8')
         except (OSError, UnicodeError) as exc:
@@ -1067,6 +1068,10 @@ def analyze(facts, cfg, coverage, root=None, source_reader=None):
         names = complete_identifiers(facts, file)
         text = ''
         if names is None:
+            if derived_from_archives:
+                # Archived source gaps retain their original uncertainty. Live
+                # bytes cannot supply negative evidence for an older scan.
+                continue
             try:
                 text = read_source(project_root / file,encoding='utf-8',errors='replace')
             except OSError:
@@ -1216,7 +1221,9 @@ def analyze(facts, cfg, coverage, root=None, source_reader=None):
                              'PROVEN_UNREACHABLE' if f['function_id'] in unreachable else 'UNKNOWN_ENTRY')
     from .scope import AuditScope, select_facts
     start_stage('并发风险分类与保护证据')
-    scope = AuditScope(project_root, cfg['analysis'])
+    # Each published component already selected its own audit scope. Applying
+    # the first core's directories again can remove another core's objects.
+    scope = AuditScope(project_root, {} if derived_from_archives else cfg['analysis'])
     select_facts(facts, scope, coverage)
     by_var, events = defaultdict(list), defaultdict(list)
     for e in facts["protection_events"]:

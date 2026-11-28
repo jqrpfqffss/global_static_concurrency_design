@@ -8,7 +8,8 @@ const expanded=ref(false),step=ref(1),working=ref(false),error=ref(''),notice=re
 const panelRef=ref<HTMLElement|null>(null),catalog=ref<any[]>([]),catalogTotal=ref(0),nextOffset=ref<number|null>(0)
 const rows=ref([{variant:'CM7',scan_id:'',elf_id:'',file:''},{variant:'CM4',scan_id:'',elf_id:'',file:''}])
 const regions=ref([{start:'',size:''}])
-const disabled=computed(()=>working.value||props.busy)
+const readingCatalog=ref(false)
+const disabled=computed(()=>working.value||readingCatalog.value||props.busy)
 const eligible=computed(()=>catalog.value.filter(scan=>scan.can_confirm&&scan.identity?.config_sha256))
 function choiceLabel(scan:any){return `${scan.identity?.project_name||scan.project_id} · ${scan.identity?.project_core||'核心未记录'} · ${scan.identity?.configured_target||scan.profile_id} · ${scan.scan_id}`}
 const duplicate=computed(()=>rows.value.some((row,i)=>row.scan_id&&rows.value.some((other,j)=>{
@@ -19,11 +20,24 @@ const duplicate=computed(()=>rows.value.some((row,i)=>row.scan_id&&rows.value.so
 watch(()=>JSON.stringify([rows.value,regions.value]),()=>{plan.value=null;notice.value=''})
 async function focusStep(){await nextTick();panelRef.value?.scrollIntoView({block:'start'});panelRef.value?.focus({preventScroll:true})}
 async function loadChoices(){
- if(nextOffset.value===null||disabled.value)return
- working.value=true;error.value=''
- try{const value=await api('/history?limit=50&offset='+nextOffset.value);const known=new Set(catalog.value.map(item=>item.scan_id));catalog.value.push(...value.items.filter((item:any)=>!known.has(item.scan_id)));catalogTotal.value=value.total;nextOffset.value=value.next_offset}catch(e:any){error.value=e.message}finally{working.value=false}
+ if(nextOffset.value===null||readingCatalog.value)return
+ readingCatalog.value=true;error.value=''
+ try{
+  const value=await api('/history?limit=50&offset='+nextOffset.value)
+  const known=new Set(catalog.value.map(item=>item.scan_id))
+  catalog.value.push(...value.items.filter((item:any)=>!known.has(item.scan_id)))
+  catalogTotal.value=value.total
+  nextOffset.value=value.next_offset
+ }catch(e:any){error.value=e.message}finally{readingCatalog.value=false}
 }
-async function open(){expanded.value=true;if(!catalog.value.length)await loadChoices();await focusStep()}
+async function open(){
+ expanded.value=true
+ if(!catalog.value.length){
+  nextOffset.value=0
+  await loadChoices()
+ }
+ await focusStep()
+}
 async function move(value:number){step.value=value;error.value='';await focusStep()}
 defineExpose({open})
 async function selectElf(index:number,event:Event){
@@ -50,7 +64,8 @@ async function start(){
    <ol class="steps multicore-steps" aria-label="多核合并步骤"><li v-for="(title,index) in ['选择核心输入','共享区域与预算','核对并提交']" :key="title" :class="{current:step===index+1}" :aria-current="step===index+1?'step':undefined">{{index+1}}. {{title}}</li></ol>
    <template v-if="step===1">
     <p class="muted">输入归档的人工记录保留在各自扫描；派生对象按合并后的证据独立确认。使用归档时的原始配置，不读取后来修改的profile。</p>
-    <p v-if="!eligible.length&&!working">当前页没有可核对配置的核心归档，可读取更早批次，或先扫描/导入完整结果。</p>
+    <p v-if="readingCatalog" role="status">正在读取可选的扫描批次…</p>
+    <p v-else-if="!eligible.length&&!error">当前页没有可核对配置的核心归档，可读取更早批次，或先扫描/导入完整结果。</p>
     <fieldset v-for="(row,index) in rows" :key="index" :disabled="disabled" class="multicore-input">
      <legend>核心输入 {{index+1}}</legend>
      <label>核心别名<input :aria-label="'核心别名 '+(index+1)" v-model="row.variant" placeholder="例如 CM7"></label>
