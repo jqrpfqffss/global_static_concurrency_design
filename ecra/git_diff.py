@@ -46,6 +46,30 @@ def settings(value):
     return result
 
 
+def local_git_environment(environment):
+    """Local reads and local clones do not need a launcher's network credentials.
+
+    Git accepts indexed command settings in the environment. Some Windows
+    launchers omit the empty value that resets a credential helper. Strip
+    the entire group only when every declared key is exclusively for HTTP or
+    credential lookup. Preserve all filesystem, filter and repository options
+    for normal Git diagnostics and the independent checkout admission check.
+    """
+    env = dict(environment)
+    raw = env.get('GIT_CONFIG_COUNT')
+    if raw is None or not re.fullmatch(r'[0-9]{1,9}', raw):
+        return env
+    count = int(raw)
+    if count > len(env) or any(not env.get(f'GIT_CONFIG_KEY_{i}', '').lower().startswith(
+            ('credential.', 'http.')) for i in range(count)):
+        return env
+    env.pop('GIT_CONFIG_COUNT')
+    for i in range(count):
+        env.pop(f'GIT_CONFIG_KEY_{i}', None)
+        env.pop(f'GIT_CONFIG_VALUE_{i}', None)
+    return env
+
+
 def git(root, *args, _stdout=subprocess.PIPE, _returncodes=(0,), _reject_stderr=False):
     from .portable import tool_path
     from .runtime_storage import child_environment
@@ -56,7 +80,7 @@ def git(root, *args, _stdout=subprocess.PIPE, _returncodes=(0,), _reject_stderr=
         proc = subprocess.run([exe, '-c', 'core.longpaths=true', '-c', 'diff.autoRefreshIndex=false',
                                '-C', str(root), *args], stdout=_stdout,
                               stderr=subprocess.PIPE, timeout=300,
-                              env=child_environment(dict(os.environ, GIT_OPTIONAL_LOCKS='0')))
+                              env=local_git_environment(child_environment(dict(os.environ, GIT_OPTIONAL_LOCKS='0'))))
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f'Git 无法运行，差异扫描未完成：{exe}，{exc}') from exc
     if proc.returncode not in _returncodes or (_reject_stderr and proc.stderr):

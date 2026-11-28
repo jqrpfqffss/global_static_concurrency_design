@@ -446,6 +446,26 @@ if (-not $rejected) { throw 'Unsafe cleanup was accepted' }
 ''')
         self.assertEqual(outside.read_text(),'preserve')
 
+    def test_private_pack_cleanup_preserves_evidence_and_junction_target(self):
+        from scripts.cleanup_portable_stage import release_duplicates
+        stage = self.root/'workspace/.ecra/pk/123456789abc'
+        qa = stage/'qa'
+        tool = qa/'test-tool'
+        tool.mkdir(parents=True)
+        release = self.root/'chosen/output.zip'
+        release.parent.mkdir()
+        release.write_bytes(b'verified archive')
+        keep = self.root/'original firmware'
+        keep.mkdir()
+        (keep/'user.c').write_bytes(b'int keep;')
+        subprocess.run(['cmd','/d','/c','mklink','/J',str(tool/'alias'),str(keep)], check=True, capture_output=True)
+        (qa/'publication.json').write_text(json.dumps(dict(zip=str(release))))
+        self.assertIn(str(tool.relative_to(stage)),release_duplicates(stage,self.root))
+        self.assertFalse(tool.exists())
+        self.assertEqual((keep/'user.c').read_bytes(),b'int keep;')
+        self.assertEqual(release.read_bytes(),b'verified archive')
+        self.assertTrue((qa/'publication.json').is_file())
+
     def test_existing_bundle_configuration_is_not_overwritten(self):
         from scripts.publish_portable import publish, sha256
         config = self.root/'ECRA-Portable/config/semantics.yaml'

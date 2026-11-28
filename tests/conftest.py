@@ -23,6 +23,11 @@ def pytest_unconfigure(config):
 @pytest.fixture(autouse=True)
 def workspace_scratch(tmp_path_factory, monkeypatch):
     from ecra import runtime_storage
+    from ecra.git_diff import local_git_environment
+    # Fixtures invoke Git directly to create private commits. Do not propagate
+    # an IDE's network-only credential helper group into those subprocesses.
+    for key in os.environ.keys() - local_git_environment(os.environ).keys():
+        monkeypatch.delenv(key, raising=False)
     scratch = tmp_path_factory.mktemp('t')
     monkeypatch.setattr(tempfile, 'tempdir', str(scratch))
     monkeypatch.setattr(runtime_storage, '_process_temp', None)

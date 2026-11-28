@@ -61,7 +61,7 @@ ARM 上游的可选 `arm-none-eabi-gdb-py.exe` 依赖外部 32 位 Python 2.7，
 
 ## 安全和验收约定
 
-- 既有输出包不会被删除或覆盖；重打包选择新 OutputDir。只有本次创建的候选包通过解压后的实际验收，才得到 `ECRA-Portable.zip` 名称。
+- `-OutputDir` 可选择已有或新建的可写目录，支持相对当前终端的路径、中文、空格和跨盘。重打包可继续使用同一目录。候选包通过实际解压验收后发布为 `ECRA-Portable.zip`。同名时自动给新产物加唯一后缀，保留旧包和其他文件。默认交付目录和 ZIP，用 `-ZipOnly` 只交付 ZIP 和摘要收据。每次验收记录在源码的 `workspace/.ecra/pk/<编号>/qa`，成功后清理私有二进制副本；排查时可用 `-KeepBuildWork` 保留它们。
 - 只有 ECRA 创建并带工程所有权标记的构建目录才可清理；正式/未标记目录不会自动采用或删除。拒绝越界、链接/junction 清理；Windows 占用只有限重试。
 - doctor 的 `cmake_build`、`arm_cross_compile`、`static_scan` 为 NOT_RUN 时就是没有做对应工作，不因导入或配置成功改成 PASS。
 - 静态测试产生真实并发候选，`run --no-review`、禁用复核的 review/report 预期退出码是 2（待复核/未完成结论），不能把这个语义误判为构建失败；配置/构建错误退出码 3 仍使验收失败。

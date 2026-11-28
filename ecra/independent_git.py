@@ -178,10 +178,12 @@ def _owned(repository, tree, sha):
 
 
 def _environment():
+    from .git_diff import local_git_environment
+    env = local_git_environment(os.environ)
     overrides = ('GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE',
                  'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
                  'GIT_CONFIG', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_NAMESPACE')
-    active = [name for name in (*overrides, 'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE') if name in os.environ]
+    active = [name for name in (*overrides, 'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE') if name in env]
     if active:
         raise ValueError('Git 环境覆盖影响独立目录身份：' + ', '.join(active))
 

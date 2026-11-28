@@ -3,7 +3,8 @@
     [string]$CacheDir = (Join-Path $PSScriptRoot '.tools-cache'),
     [string]$PythonSource, [string]$CMakeSource, [string]$NinjaSource,
     [string]$MinGWSource, [string]$MinGWMakeSource, [string]$ArmGccSource,
-    [string]$PipWheelSource, [string]$VcRuntimeSource, [string]$GitSource, [switch]$SkipZip, [switch]$ZipOnly
+    [string]$PipWheelSource, [string]$VcRuntimeSource, [string]$GitSource, [switch]$SkipZip, [switch]$ZipOnly,
+    [switch]$KeepBuildWork
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -263,7 +264,17 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs/portable-usage.txt') -Destination (Join-Path $bundle 'README.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs/portable-usage.txt') -Destination (Join-Path $bundle 'CLI-README.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs/rearchitecture/portable-preview-readme.txt') -Destination (Join-Path $bundle 'README.txt') -Force
-    Copy-ReleaseResources (Join-Path $PSScriptRoot 'docs/rearchitecture') (Join-Path $bundle 'docs/rearchitecture') @('evidence','acceptance')
+    # Technical guides link to the specs in ui/. Historical UI test screenshots,
+    # traces, receipts and test workspaces remain source-side.
+    foreach ($relativeDocs in @('docs/rearchitecture','docs/rearchitecture/ui')) {
+        $manualDest = Join-Path $bundle $relativeDocs
+        [IO.Directory]::CreateDirectory($manualDest) | Out-Null
+        foreach ($manual in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot $relativeDocs) -File) {
+            if ($manual.Extension -in @('.md','.txt')) {
+                Copy-Item -LiteralPath $manual.FullName -Destination $manualDest
+            }
+        }
+    }
     # Keep the user-guide links usable in a source-free distribution. Copy only
     # documentation files/assets, excluding workspace QA data and dev tooling.
     foreach ($manual in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'docs') -File -Filter '*.md') {
@@ -325,6 +336,17 @@ try {
     $publication = Invoke-Checked "Publish verified release to '$outputRoot'" $python $publishArgs
     $publication | Set-Content -LiteralPath (Join-Path $evidence 'publication.json') -Encoding UTF8
     $published = $publication | ConvertFrom-Json
+    if (-not $KeepBuildWork) {
+        try {
+            $cleaned = Invoke-Checked 'Clean private build copies' (Join-Path $pythonBase 'python.exe') @(
+                '-B',(Join-Path $PSScriptRoot 'scripts/cleanup_portable_stage.py'),$stage)
+            $cleaned | Set-Content -LiteralPath (Join-Path $evidence 'cleanup.json') -Encoding UTF8
+        } catch {
+            $cleanupError = "Release published. Private build cleanup at '$stage' needs retry: $_"
+            $cleanupError | Set-Content -LiteralPath (Join-Path $evidence 'cleanup-error.txt') -Encoding UTF8
+            Write-Warning $cleanupError
+        }
+    }
     Write-Host "Portable acceptance passed. Evidence: $evidence"
     if (-not $ZipOnly) { Write-Host "Directory: $($published.bundle)" }
     if (-not $SkipZip) { Write-Host "ZIP: $($published.zip)  SHA-256: $($published.sha256)" }

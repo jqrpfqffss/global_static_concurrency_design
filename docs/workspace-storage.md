@@ -26,7 +26,7 @@ ECRA 在工具目录内为编译器建立短路径别名。操作系统和所选
 
 ECRA 只读获取现有 OpenCode 模型、提供商配置和 `auth.json`，兼容模型 API 环境变量。复核归档、配置及登录副本、缓存、日志和临时目录都保存在 `workspace`。外部插件及用户配置中的 MCP 程序不参与自动复核。数据库路径、权限、锁或版本问题会记录为技术失败，处理后可以重试。共享时使用 Studio 导出的结果包，整套工作区可能含提供商凭据。 [OpenCode 会话清理](opencode-session-cleanup.md)
 
-若旧版因外部会话库启动失败，保留 `OPENCODE_DB`，退出 ECRA 后用新版重新启动。在原扫描的「OpenCode 复核」页点「仅重试技术失败」，或运行 `.\ECRA.cmd review-failed --config <原配置路径>`。源码更新后使用新源码中的启动器。便携版需要从更新后的源码重新执行 `build_portable.ps1 -OutputDir <新的输出目录>`，核对生成包的 `VERSION.txt` 包含修复提交，再按上述升级步骤使用新版解压目录中的 `ECRA.cmd`。
+若旧版因外部会话库启动失败，保留 `OPENCODE_DB`，退出 ECRA 后用新版重新启动。在原扫描的「OpenCode 复核」页点「仅重试技术失败」，或运行 `.\ECRA.cmd review-failed --config <原配置路径>`。源码更新后使用新源码中的启动器。便携版需要从更新后的源码重新执行 `build_portable.ps1 -OutputDir <所选可写目录>`，核对生成包的 `VERSION.txt` 包含修复提交，再按上述升级步骤使用新版解压目录中的 `ECRA.cmd`。
 
 ## 复现 Windows 落盘验收
 

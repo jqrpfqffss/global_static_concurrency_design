@@ -40,6 +40,22 @@ class IndependentGitTests(unittest.TestCase):
         return {str(p.relative_to(root)):(hashlib.sha256(p.read_bytes()).hexdigest(),p.stat().st_mtime_ns)
             for p in root.rglob('*') if p.is_file()}
 
+    def test_local_mirror_ignores_network_only_launcher_settings(self):
+        # Windows launchers sometimes drop an empty credential reset value.
+        env = {'GIT_CONFIG_COUNT':'2', 'GIT_CONFIG_KEY_0':'credential.example.helper',
+               'GIT_CONFIG_KEY_1':'http.example.followRedirects', 'GIT_CONFIG_VALUE_1':'false'}
+        with patch.dict(os.environ, env):
+            before = self.files(self.repo)
+            frozen = snapshots.freeze(self.repo, self.ws)
+            repository = snapshots.check_frozen(frozen, self.ws)
+            self.assertEqual(self.files(self.repo), before)
+            self.assertEqual(os.environ['GIT_CONFIG_COUNT'], '2')
+        self.assertFalse((repository/'objects/info/alternates').exists())
+        self.assertEqual(self.git(repository,'rev-parse','v1'),self.base)
+        with patch.dict(os.environ, {**env, 'GIT_CONFIG_KEY_1':'core.worktree'}):
+            with self.assertRaisesRegex(ValueError, 'GIT_CONFIG_COUNT'):
+                snapshots.check_frozen(frozen, self.ws)
+
     def test_fixed_worktree_preserves_all_original_git_source_and_dirty_bytes(self):
         (self.repo/'a.c').write_bytes(b'int staged;\n');self.git(self.repo,'add','a.c')
         (self.repo/'a.c').write_bytes(b'int later_dirty;\n');(self.repo/'untracked.h').write_bytes(b'#define VALUE 3\n')

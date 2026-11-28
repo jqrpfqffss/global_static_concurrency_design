@@ -138,6 +138,7 @@ class Acceptance:
             bundle/'tools/ninja', bundle/'tools/mingw/bin', bundle/'tools/mingw/opt/bin', bundle/'tools/arm-gcc/bin',
             windows/'System32', windows, windows/'System32/Wbem', windows/'System32/WindowsPowerShell/v1.0']))
         self.env['PYTHONDONTWRITEBYTECODE'] = '1'
+        self.env['PYTHONIOENCODING'] = 'utf-8'
         for key in ('ECRA_PORTABLE_ROOT', 'ECRA_CONFIG_HOME', 'ECRA_DATA_ROOT', 'ECRA_PATH_ALIAS_ROOT'):
             self.env.pop(key, None)
             os.environ.pop(key, None)

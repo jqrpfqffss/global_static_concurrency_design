@@ -63,11 +63,24 @@ function Invoke-Checked([string]$Label, [string]$Executable, [string[]]$Argument
     # Windows PS treats native stderr as ErrorRecord. Keep stderr in the log;
     # the native exit code, never the presence of stderr, determines success.
     $previousPreference = $ErrorActionPreference
+    $pythonOutput = [IO.Path]::GetFileName($Executable) -ieq 'python.exe'
+    $oldEncoding = [Console]::OutputEncoding
+    $oldPythonIO = $env:PYTHONIOENCODING
     try {
         $ErrorActionPreference = 'Continue'
+        if ($pythonOutput) {
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+            $env:PYTHONIOENCODING = 'utf-8'
+        }
         $result = & $Executable @Arguments 2>&1 | Out-String
         $code = $LASTEXITCODE
-    } finally { $ErrorActionPreference = $previousPreference }
+    } finally {
+        if ($pythonOutput) {
+            [Console]::OutputEncoding = $oldEncoding
+            $env:PYTHONIOENCODING = $oldPythonIO
+        }
+        $ErrorActionPreference = $previousPreference
+    }
     if ($code -ne 0) { throw "$Label failed (exit $code): $Executable`n$result" }
     return $result.Trim().Replace("`r`n", "`n")
 }
