@@ -450,7 +450,7 @@ async function prepareAndLaunch(){
     await submitScan(profile)
   })
 }
-function keydown(event: KeyboardEvent) { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f' && isWorkbench.value) { event.preventDefault(); document.getElementById('variable-search')?.focus() } if (event.key === 'Escape' && !document.querySelector('dialog[open]')) { compact.value = false;returnList() } }
+function keydown(event: KeyboardEvent) { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f' && isWorkbench.value) { event.preventDefault(); document.getElementById('variable-search')?.focus() } if (event.key === 'Escape' && !document.querySelector('dialog[open]')) { if (compact.value) compact.value = false; else returnList() } }
 function invalidateResult(message=''){
   projectionPolling=null;projectionRefreshQueued=false;projectionGeneration++;listRequest++;loading.value=false
   summaryError.value=message;invalidScan.value=!!message;summary.value=null
@@ -570,11 +570,11 @@ onUnmounted(() => { document.removeEventListener('visibilitychange',visible);if(
 
 <template>
   <div class="shell">
-    <aside :class="{ expanded: compact }"><div class="brand">ECRA <span>Studio</span></div><p class="brand-note">并发风险分析工作台</p>
+    <aside id="studio-sidebar" :class="{ expanded: compact }"><div class="brand">ECRA <span>Studio</span></div><p class="brand-note">并发风险分析工作台</p>
       <nav aria-label="主导航"><a v-for="[id,title] in navigation" :key="id" :href="'#/'+id" :aria-current="route===id ? 'page' : undefined" @click="go(id)">{{ title }}</a></nav>
       <div class="sidebar-bottom"><a href="#/settings" @click="go('settings')">设置与验收状态</a><small>本地数据 · 中文<br>开发预览 · 发布门禁未通过</small></div>
     </aside>
-    <div class="main-shell"><header><button class="menu" aria-label="展开导航" @click="compact=!compact">☰</button><ScanIdentity :key="scan" :scan="scan" :binding="summary?.binding?.scan_id===scan?summary.binding:null" :identity="summary?.binding?.scan_id===scan?summary.identity:null" :mode="currentScan?.mode||''" :unavailable="!scanReady&&!!summaryError" /></header>
+    <div class="main-shell"><header><button class="menu" :aria-label="compact?'收起导航':'展开导航'" :aria-expanded="compact" aria-controls="studio-sidebar" @click="compact=!compact">☰</button><ScanIdentity :key="scan" :scan="scan" :binding="summary?.binding?.scan_id===scan?summary.binding:null" :identity="summary?.binding?.scan_id===scan?summary.identity:null" :mode="currentScan?.mode||''" :unavailable="!scanReady&&!!summaryError" /></header>
       <main :class="{'workbench-main':isWorkbench&&scanReady&&!summary?.legacy_degraded,'records-main':['coverage','history','opencode'].includes(route),'task-main':route==='tasks'}"><p v-if="bootstrap?.preference_warning" role="alert" class="banner warning">{{bootstrap.preference_warning}}</p><div v-if="isSample && ['overview','variables','coverage','opencode','reviews','sharing'].includes(route)" class="banner warning" role="note">{{bootstrap?.sample?.notice||'教学示例 · 真实扫描归档 · 非用户工程；未链接固件，无硬件验证。'}}</div><div v-if="error" ref="errorAlert" class="banner error" role="alert" tabindex="-1">{{ error }}</div><p v-if="summaryError" class="banner warning" role="alert">{{summaryError}}</p><div v-if="notice" class="banner" role="status">{{ notice }}</div><p v-if="busy" class="activity" role="status">正在提交或读取，请稍候…</p><p v-if="summary?.evidence_notice" class="banner warning" role="note">派生结果证据模式：{{summary.evidence_notice}}</p><div v-if="summary?.legacy_warning" class="banner warning" role="note">旧归档证据模式：{{summary.legacy_warning}} <button @click="go('sharing')">查看旧文件与复核历史</button></div>
         <template v-if="route==='overview'">
           <div class="page-heading"><div><h1>{{ summary?.legacy_degraded?'查看未验证的旧原件':scan ? '先处理需要核实的变量' : '开始使用 ECRA Studio' }}</h1><p>{{ scan ? '静态、AI 与人工结论分别保留；归档不能替代当前源码核对。' : '选择工程配置，或导入同事发来的完整结果包。' }}</p></div><button v-if="scanReady&&!summary?.legacy_degraded" class="primary" :disabled="busy" @click="pending?continueReview():summary?.diff?showDiffImpacts():drillResult('')">{{pending?'继续人工确认':summary?.diff?'查看差异变量':'查看全部变量'}}</button></div>
