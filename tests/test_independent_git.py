@@ -106,7 +106,7 @@ class IndependentGitTests(unittest.TestCase):
         self.assertEqual(refreshed,first);self.assertEqual((self.tree/'a.c').read_bytes(),source)
         self.assertEqual(self.git(self.tree,'describe','--tags','--always'),'v2')
         self.assertEqual(self.files(self.repo),before)
-        states=Path(first['repository']).parent/'states'
+        states=self.ws.git_admin_home(self.tree)/'states'
         self.assertEqual(len(list(states.iterdir())),2)
         self.assertTrue(any(b'refs/tags/v1' in (p/'refs').read_bytes() for p in states.iterdir()))
 
