@@ -22,7 +22,7 @@ from .workspace import canonical, no_links
 
 
 STAGES = frozenset({'ANALYZE', 'FORMAT_FIX', 'LANGUAGE_FIX', 'SUMMARY_FIX',
-                   'NVIC_FACT_CHALLENGE', 'STALE_WRITEBACK_CHALLENGE', 'RMW_FACT_CHALLENGE'})
+                   'NVIC_FACT_CHALLENGE', 'STALE_WRITEBACK_CHALLENGE', 'RMW_FACT_CHALLENGE', 'SOURCE_CITATION_CHALLENGE'})
 RUN_ID = re.compile(r'[0-9a-f]{32}')
 JOURNAL = 'ownership.sqlite3'
 

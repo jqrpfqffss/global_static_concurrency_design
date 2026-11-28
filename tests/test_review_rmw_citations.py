@@ -63,6 +63,7 @@ int main(void)
         for status,locations in [
             ('REVIEWED_SAFE',[(1,'变量定义'),(6,'中断 ++events'),(13,'前台 ++events')]),
             ('FALSE_POSITIVE',[(1,'一个写入者')]),
+            ('REVIEWED_SAFE',[(1,'声明'),(3,'中断入口'),(8,'主函数入口'),(10,'循环'),(12,'另一个计数')]),
             ('CONFIRMED',[(5,'++events; 中断中的确切写入'),(12,'前台 ++events')]),
         ]:
             with self.subTest(status=status):
@@ -80,6 +81,13 @@ int main(void)
         historic={k:v for k,v in packet.items() if k!='unprotected_rmw_pair'}
         answer=self.reply(packet,'REVIEWED_SAFE',[(1,'以前的单生产者判断')])
         self.assertEqual(parse_answer(json.dumps(answer),packet['finding_id'],self.root,packet=historic),answer)
+        previous=dict(packet,unprotected_rmw_pair={k:v for k,v in pair.items() if k!='proof_version'})
+        old=self.reply(packet,'REVIEWED_SAFE',[(3,'中断入口'),(8,'主函数入口')])
+        self.assertEqual(parse_answer(json.dumps(old),packet['finding_id'],self.root,packet=previous),old)
+        (self.root/'contract.c').write_text('/* events is a best-effort activity indicator. The consumer explicitly permits dropped increments. */\n','utf8')
+        supported=self.reply(packet,'REVIEWED_SAFE',[(13,'计数可能丢增量')])
+        supported['evidence'].append(dict(file='contract.c',line=1,claim='调用方明确定义为可丢更新的活动指示器'))
+        self.assertEqual(parse_answer(json.dumps(supported),packet['finding_id'],self.root,packet=packet),supported)
 
     def test_proven_masks_do_not_impose_an_additional_safe_answer_requirement(self):
         packet,*_=self.packet(protected=True)
@@ -106,3 +114,19 @@ int main(void)
                 else:
                     self.assertEqual(row['state'],'TECH_FAILED')
                     self.assertNotIn('answer',row)
+
+    def test_unavailable_citation_gets_one_source_read_instead_of_a_format_only_request(self):
+        packet,cfg,facts,report=self.packet()
+        cfg['review'].update(enabled=True,workers=1,retries=0)
+        bad=self.reply(packet,'CONFIRMED',[(6,'中断 ++events')])
+        bad['evidence'][0]['file']='other_project/app.c'
+        good=self.reply(packet,'CONFIRMED',[(6,'中断 ++events'),(13,'前台 ++events')])
+        for final,expected in ((good,'DONE'),(bad,'TECH_FAILED')):
+            answers=[CompletedProcess([],0,json.dumps(x,ensure_ascii=False),'') for x in (bad,final)]
+            with mock_runtime(['synthetic-cli']),patch('ecra.review.execute',side_effect=answers) as calls:
+                row,=review_all(self.root,self.root/'.ecra'/expected,cfg,facts,report,'scan',lambda _:None)
+            self.assertEqual(row['state'],expected,row.get('error'))
+            self.assertEqual([a['stage'] for a in row['attempts']],['ANALYZE','SOURCE_CITATION_CHALLENGE'])
+            self.assertEqual(row['format_fix_count'],0)
+            prompt=calls.call_args.kwargs.get('input') or calls.call_args.args[0][-1]
+            self.assertIn('app.c',prompt)

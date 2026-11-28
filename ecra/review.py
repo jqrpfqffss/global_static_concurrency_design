@@ -19,6 +19,7 @@ from .review_contract import (CONTRACT_PROMPT, STATUSES, validate_minimal_answer
     StaleWritebackSafetyError, stale_writeback_hints, validate_stale_writeback_safety,
     NVICFactConflictError, validate_nvic_missing_facts, RMWFactConflictError, direct_rmw_sites, direct_rmw_pair)
 from .review_context import review_context_section
+from .review_sources import SourceCitationError
 from .review_language import (language_issues, validate_language, validate_correction,
                               correction_prompt, technical_identifiers)
 from .review_summary import (summary_settings, summary_prompt, summary_value, validate_summary,
@@ -870,7 +871,8 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
             prompt = REVIEW_PROMPT + review_context_section(review_context_path) + library_prompt + CONTRACT_PROMPT + navigation
             if packet.get('unprotected_rmw_pair'):
                 prompt += ('\n请逐行核对 unprotected_rmw_pair 中实际两个更新点、被更新变量和执行上下文。'
-                           '普通整数的自增/自减是读改写。若判断安全，请引用能够排除该交错或证明允许丢失更新的实际依据。'
+                           '普通整数的自增/自减必须先读旧值再写回。前台读到旧值后中断完成同一计数的更新，前台恢复时可能覆盖中断写入。'
+                           '若判断安全，请引用能够排除该交错或证明允许丢失更新的实际依据。函数入口仅说明在哪里执行。'
                            '案例或同一变量的两处自增本身都不能证明它是单生产者。\n')
             prompt += ('\n大型事实可能采用无损共享存储：JSON 根含 _ecra_shared_json=1 时，'
                 'reference_key 指定引用字段，pool 按子节点在前排列，value 是完整逻辑对象；'
@@ -1190,6 +1192,25 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                     break
                 except (ReviewExecutionError, SummaryValidationError):
                     raise
+                except SourceCitationError as exc:
+                    if result.get('source_citation_challenge_count'):
+                        raise
+                    result['source_citation_challenge_count'] = 1
+                    format_status = None
+                    variable = packet.get('variable') or {}
+                    locations = {}
+                    if variable.get('definition_file'):
+                        locations[variable['definition_file']] = None
+                    for access in packet.get('accesses', []):
+                        if access.get('file'):
+                            locations[access['file']] = None
+                        if len(locations) == 12:
+                            break
+                    raw_answer, raw = invoke(REVIEW_PROMPT + CONTRACT_PROMPT + '\n' + navigation +
+                        '\n请重新读取本变量的源码，逐项核实文件、行号和引用的内容。以下为该变量证据包中的工程相对文件名，'
+                        '可直接用于源码查询，不要附加父目录。若依据不足，请说明实际缺失条件。\n' +
+                        json.dumps(list(locations), ensure_ascii=False) + '\n' + str(exc) +
+                        '\n原始答复：' + raw_answer, 'SOURCE_CITATION_CHALLENGE')
                 except RMWFactConflictError as exc:
                     format_status = None
                     if result.get('rmw_fact_challenge_count'):

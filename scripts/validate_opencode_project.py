@@ -23,6 +23,7 @@ def main():
     parser.add_argument('--scan', required=True)
     parser.add_argument('--model', required=True)
     parser.add_argument('--count', type=int, default=5)
+    parser.add_argument('--finding-id', action='append', help='Select specific eligible archived findings')
     parser.add_argument('--database', type=Path)
     parser.add_argument('--project-note', type=Path, help='Optional project background for this isolated test installation')
     parser.add_argument('--pause', action='store_true')
@@ -42,7 +43,10 @@ def main():
     cfg = yaml.safe_load(args.config.read_text('utf-8-sig'))
     rows = runtime(out)['reviews']
     eligible = 'TECH_FAILED' if args.failed_only else 'PENDING'
-    selected = [r['finding_id'] for r in rows if r['state'] == eligible][:args.count]
+    eligible_ids = [r['finding_id'] for r in rows if r['state'] == eligible]
+    if args.finding_id and (len(set(args.finding_id)) != len(args.finding_id) or not set(args.finding_id) <= set(eligible_ids)):
+        raise ValueError(f'Requested finding is duplicated or outside state {eligible}')
+    selected = args.finding_id or eligible_ids[:args.count]
     if not selected:
         raise ValueError(f'No real candidates in state {eligible}')
     def untouched(reviews):

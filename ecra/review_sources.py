@@ -7,6 +7,10 @@ from pathlib import Path
 CURRENT=ContextVar('ecra_archived_review_sources',default=None)
 
 
+class SourceCitationError(ValueError):
+    """The cited file or line must be checked against the actual review input."""
+
+
 class ArchivedSources:
     def __init__(self,root,provider):
         self.root=Path(root).resolve();self.provider=provider
@@ -16,7 +20,7 @@ class ArchivedSources:
         if not path.is_relative_to(self.root):raise ValueError('复核引用不属于当前工程')
         file=path.relative_to(self.root).as_posix()
         ref=self.provider.archived_source(file)
-        if not ref['available']:raise ValueError('归档缺少对应源码，不能回退到实时文件：'+file)
+        if not ref['available']:raise SourceCitationError('归档缺少对应源码，不能回退到实时文件：'+file)
         if not isinstance(ref.get('sha256'),str) or len(ref['sha256'])!=64:
             raise ValueError('归档源码缺少原始字节指纹：'+file)
         parts=[];offset=0;expected=None

@@ -48,6 +48,9 @@ class RMWFactConflictError(ValueError):
 
 _UPDATE = re.compile(r'\s*(?:(?:\+\+|--)\s*(?P<before>[A-Za-z_]\w*)|(?P<after>[A-Za-z_]\w*)\s*(?:\+\+|--))\s*;\s*')
 _INTEGER_TYPES = frozenset('const volatile signed unsigned char short int long'.split())
+_SCALAR_DECLARATION = re.compile(r'(?:(?:extern|static|const|volatile|signed|unsigned|char|short|int|long)\s+)+[A-Za-z_]\w*\s*;')
+_FUNCTION_ENTRY = re.compile(r'(?:[A-Za-z_]\w*[\s*]+)+[A-Za-z_]\w*\s*\([^;{}]*\)\s*\{?')
+_INFINITE_LOOP = re.compile(r'(?:for\s*\(\s*;\s*;\s*\)|while\s*\(\s*(?:1|true)\s*\))\s*\{?')
 
 
 def direct_rmw_sites(variable, accesses):
@@ -82,7 +85,7 @@ def direct_rmw_pair(pair, sites, variable):
     found = [sites.get((p.get('access_id'), p.get('context_id'))) for p in participants]
     if not all(found) or found[0]['context'] == found[1]['context'] or found[0]['access_id'] == found[1]['access_id']:
         return None
-    return dict(name=variable['name'], definition=dict(file=variable['definition_file'],line=variable['definition_line']),
+    return dict(proof_version=2, name=variable['name'], definition=dict(file=variable['definition_file'],line=variable['definition_line']),
                 sites=found, relation=relation)
 
 
@@ -106,12 +109,20 @@ def validate_rmw_citations(answer, pair, root, lines):
             continue
         if (source, number) == definition_site and re.fullmatch(r'[\w\s]+\b'+re.escape(name)+r'\s*;',text.strip()):
             continue
+        # An entry declaration locates a caller. An unqualified loop, another
+        # counter's increment or a plain scalar declaration cannot demonstrate
+        # mutual exclusion or an application contract permitting a lost update.
+        # The older signed packet keeps its original citation contract on replay.
+        if pair.get('proof_version') == 2 and (update or any(pattern.fullmatch(text.strip()) for pattern in
+                (_FUNCTION_ENTRY, _SCALAR_DECLARATION, _INFINITE_LOOP))):
+            continue
         if text.strip() not in ('','{','}','};'):
             independent = True
     if not independent and answer['status'] in {'REVIEWED_SAFE','FALSE_POSITIVE'}:
         sites = '、'.join(f"{a['file']}:{a['line']} ({a['context']})" for a in pair['sites'])
         raise RMWFactConflictError(f'{sites} 是同一非原子变量 {name} 在可抢占上下文的两个读改写。'
-            '仅引用声明或未保护的更新不能排除丢失更新。安全结论需要能排除该交错或支持实际使用约定的源码依据。')
+            '两个 ++ 或 -- 都读取旧值再写回。变量声明、函数入口、无条件循环和未保护的更新均不能排除丢失更新。'
+            '安全结论需要能排除该交错或支持实际使用约定的源码依据。')
 
 
 def validate_nvic_missing_facts(answer, packet):
@@ -212,14 +223,14 @@ def validate_source_evidence(evidence, root, *, required=False, require_quotes=F
         source = (root / item['file']).resolve()
         if not source.is_relative_to(root):
             raise ValueError('证据路径不属于当前工程')
-        from .review_sources import CURRENT,read_source
+        from .review_sources import CURRENT,SourceCitationError,read_source
         if CURRENT.get() is None and not source.is_file():
-            raise ValueError(f'证据文件不存在: {item["file"]}')
+            raise SourceCitationError(f'证据文件不存在: {item["file"]}')
         if source not in sources:
             sources[source] = read_source(source)[0].splitlines()
         lines = sources[source]
         if item['line'] > len(lines):
-            raise ValueError(f'证据行号越界: {item["file"]}:{item["line"]}')
+            raise SourceCitationError(f'证据行号越界: {item["file"]}:{item["line"]}')
         cited.append((source, item['line'], lines[item['line'] - 1]))
         if require_quotes:
             quote = item.get('quote')
