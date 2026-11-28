@@ -4,7 +4,7 @@ Only accepts a completed native observer receipt. Never removes a source or
 partial destination. Read-only means Windows file attributes, not an ACL mount.
 """
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
@@ -13,10 +13,12 @@ import shutil
 import sqlite3
 import stat
 import sys
+import tempfile
 import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from ecra.report_package import sha256
+from ecra.common import write_json
 from ecra.workspace import no_links
 
 
@@ -39,7 +41,30 @@ def hash_file(path,buffer):
     return value.hexdigest()
 
 
-def freeze(execution,destination,work,*,resume_receipt=None):
+@contextmanager
+def new_backup_file(target):
+    # A short write must not occupy the final name needed to retry this file.
+    if os.name != 'nt':
+        with target.open('xb', buffering=0) as stream:
+            opened = os.fstat(stream.fileno())
+            try:
+                yield stream
+            except BaseException:
+                if target.exists() and os.path.samestat(opened, target.lstat()):
+                    target.unlink()
+                raise
+        return
+    fd, name = tempfile.mkstemp(prefix='.ecra-backup-', dir=target.parent)
+    stage = Path(name)
+    try:
+        with os.fdopen(fd, 'wb', buffering=0) as stream:
+            yield stream
+        os.rename(stage, target)  # Windows refuses to replace an existing name.
+    finally:
+        stage.unlink(missing_ok=True)
+
+
+def freeze(execution,destination,work,*,resume_receipt=None,freeze_original=False):
     execution=Path(execution).resolve();run=json.loads(execution.read_text(encoding='utf-8'))
     if not run.get('complete') or run.get('validity',{}).get('analysis_valid') is not True:
         raise ValueError('Only a completed native result can become the golden backup')
@@ -68,15 +93,15 @@ def freeze(execution,destination,work,*,resume_receipt=None):
     if previous is None:destination.mkdir(parents=True)
     count=total=0
     for _,info in files(source):count+=1;total+=info.st_size
-    if shutil.disk_usage(destination).free<total+8*1024**3:raise ValueError('Insufficient disk for complete independent backup plus8GiB reserve')
     manifest=work/'files.db';receipt=work/'acceptance.json';started=time.monotonic();last=started;copied_bytes=copied_files=0
     result=dict(passed=False,state='COPYING',source=str(source),destination=str(destination),execution=str(execution),
         execution_sha256=sha256(execution),files=count,logical_bytes=total,scope=__doc__,
+        freeze_original=freeze_original,free_bytes_at_start=shutil.disk_usage(destination).free,
         resumed_from=str(resume_receipt) if previous is not None else None,reused_verified_files=0,
         buffer_policy='One reusable1MiB readinto buffer; no per-file oversized bytes allocation')
     def save():
         result.update(copied_files=copied_files,copied_bytes=copied_bytes,seconds=time.monotonic()-started)
-        receipt.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
+        write_json(receipt,result)
     save();buffer=bytearray(1024**2);view=memoryview(buffer)
     with closing(sqlite3.connect(manifest)) as conn:
         conn.execute('PRAGMA synchronous=FULL')
@@ -84,6 +109,7 @@ def freeze(execution,destination,work,*,resume_receipt=None):
         try:
             for path,before in files(source):
                 relative=path.relative_to(source);target=destination/relative;target.parent.mkdir(parents=True,exist_ok=True)
+                result['current_file']=str(target)
                 digest=hashlib.sha256()
                 if target.exists():
                     no_links(target)
@@ -93,7 +119,7 @@ def freeze(execution,destination,work,*,resume_receipt=None):
                     if hash_file(target,buffer)!=original_hash:raise ValueError('Existing partial differs; retained without overwrite: '+str(relative))
                     digest_value=original_hash;result['reused_verified_files']+=1
                 else:
-                    with path.open('rb',buffering=0) as original,target.open('xb',buffering=0) as backup:
+                    with path.open('rb',buffering=0) as original,new_backup_file(target) as backup:
                         while size:=original.readinto(buffer):
                             part=view[:size];written=0
                             while written<size:
@@ -124,10 +150,16 @@ def freeze(execution,destination,work,*,resume_receipt=None):
                 if row is None or row[0]!=info.st_size:raise ValueError('Backup contains unknown or changed files; retained')
                 backup_count+=1
             if backup_count!=count:raise ValueError('Backup inventory differs; retained')
-            for root in [source,destination]:
+            for root in ([source,destination] if freeze_original else [destination]):
                 for path,_ in files(root):path.chmod(stat.S_IREAD)
             result.update(passed=True,state='COMPLETE',source_unchanged=True,independent_copy_verified=True,readonly_scope='FILE_ATTRIBUTES_NOT_ACL_MOUNT')
-        except BaseException as exc:result.update(passed=False,state='FAILED',error=str(exc),error_type=type(exc).__name__);save();raise
+        except BaseException as exc:
+            result.update(passed=False,state='FAILED',error=str(exc),error_type=type(exc).__name__)
+            save()
+            if isinstance(exc,OSError):
+                destination_hint=result.get('current_file',str(destination))
+                raise OSError(exc.errno,f'复制或核验 {destination_hint} 失败，{exc}。处理写入问题后以 --resume-receipt {receipt} 继续，或选择新的目标目录。') from exc
+            raise
     result['manifest_sha256']=sha256(manifest);save();return result
 
 
@@ -135,7 +167,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ['execution','destination','work']:parser.add_argument('--'+name,type=Path,required=True)
     parser.add_argument('--resume-receipt',type=Path)
-    args=parser.parse_args();result=freeze(args.execution,args.destination,args.work,resume_receipt=args.resume_receipt)
+    parser.add_argument('--freeze-original', action='store_true', help='Also mark verified source files read-only after completing the independent backup')
+    args=parser.parse_args();result=freeze(args.execution,args.destination,args.work,resume_receipt=args.resume_receipt,freeze_original=args.freeze_original)
     print(json.dumps(dict(passed=result['passed'],files=result['files'],bytes=result['logical_bytes'],seconds=result['seconds'])))
 
 

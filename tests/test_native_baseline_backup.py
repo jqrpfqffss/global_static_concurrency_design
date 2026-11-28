@@ -1,5 +1,7 @@
 import json
 import os
+import errno
+import stat
 from pathlib import Path
 import tempfile
 import unittest
@@ -30,6 +32,32 @@ class NativeBaselineBackupTests(unittest.TestCase):
         self.assertFalse(os.path.samefile(self.source/'alias',self.backup/'alias'))
         self.assertFalse(os.path.samefile(self.backup/'alias',self.backup/'子目录/原始.bin'))
         self.assertEqual(result['manifest_sha256'],sha256(self.work/'files.db'))
+
+    def test_small_writable_volume_needs_only_the_actual_copy_and_keeps_original_attributes(self):
+        from collections import namedtuple
+        usage=namedtuple('Usage','total used free')(2**20,0,2**20)
+        with patch('scripts.freeze_native_baseline.shutil.disk_usage',return_value=usage):
+            result=freeze(self.execution,self.backup,self.work)
+        self.assertTrue(result['passed'])
+        self.assertTrue(self.source.joinpath('alias').stat().st_mode & stat.S_IWRITE)
+        self.assertFalse(self.backup.joinpath('alias').stat().st_mode & stat.S_IWRITE)
+        self.assertLess(result['logical_bytes'],usage.free)
+
+    def test_incomplete_file_can_be_retried_without_replacing_an_existing_copy(self):
+        from scripts.freeze_native_baseline import new_backup_file
+        target=self.root/'target.bin'
+        with self.assertRaises(OSError),new_backup_file(target) as stream:
+            stream.write(b'partial')
+            raise OSError(errno.ENOSPC,'test disk full')
+        self.assertFalse(target.exists())
+        with new_backup_file(target) as stream:stream.write(b'complete')
+        with self.assertRaises(FileExistsError),new_backup_file(target) as stream:stream.write(b'other')
+        self.assertEqual(target.read_bytes(),b'complete')
+
+    def test_explicitly_freeze_the_verified_original(self):
+        result=freeze(self.execution,self.backup,self.work,freeze_original=True)
+        self.assertTrue(result['passed'] and result['freeze_original'])
+        self.assertFalse(self.source.joinpath('alias').stat().st_mode & stat.S_IWRITE)
 
     def test_invalid_result_existing_destination_and_firmware_overlap_are_rejected_without_writes(self):
         self.run['validity']['analysis_valid']=False;self.execution.write_text(json.dumps(self.run),encoding='utf-8')
