@@ -112,11 +112,45 @@ class IndependentGitTests(unittest.TestCase):
 
     def test_existing_legacy_worktree_and_unknown_directory_are_never_adopted(self):
         self.tree.parent.mkdir(parents=True)
-        self.git(self.repo,'worktree','add','--detach',self.tree,self.head)
+        # This foreign worktree predates the ECRA operation under test. Keep its
+        # recorded paths accessible to Git for Windows even on a deep install.
+        repo, tree = self.repo, self.tree
+        if os.name == 'nt':
+            from ecra.portable import build_path
+            repo = build_path(repo, prefer_junction=True)
+            tree = Path(build_path(tree.parent, prefer_junction=True))/tree.name
+        self.git(repo,'worktree','add','--detach',tree,self.head)
         before=self.files(self.repo);reference=(self.tree/'.git').read_bytes()
         with self.assertRaisesRegex(ValueError,'历史|未知|独立数据根'):
             snapshots.prepare(self.repo,self.tree,self.head,self.ws)
         self.assertEqual((self.tree/'.git').read_bytes(),reference);self.assertEqual(self.files(self.repo),before)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows mirror layouts')
+    def test_previous_mirror_layout_is_reused_and_foreign_compact_destination_is_preserved(self):
+        from ecra.workspace import managed_root
+        # Create a valid historical layout under the configured data area. A
+        # deeply nested directory in which the old Git never worked is not a
+        # pre-existing successful mirror.
+        short=tempfile.TemporaryDirectory(dir=managed_root()/'data-roots',prefix='g')
+        self.addCleanup(short.cleanup)
+        ws=WorkspaceResolver.resolve(self.repo,dict(output=dict(location='custom',custom_dir=short.name))).initialize()
+        tree=Path(ws.worktree_root)/self.tree.name
+        legacy=ws.git_admin_home(tree)/'repository.git'
+        with patch.object(WorkspaceResolver,'private_git_repository',return_value=legacy):
+            original=snapshots.prepare(self.repo,tree,self.head,ws)
+        before=self.files(self.repo)
+        self.assertEqual(Path(original['repository']),legacy)
+        self.assertEqual(snapshots.prepare(self.repo,tree,self.head,ws),original)
+        self.assertEqual(self.git(tree,'rev-parse','HEAD'),self.head)
+        other=tree.with_name('base-'+self.base[:16])
+        reserved=ws.private_git_repository(other)
+        reserved.mkdir(parents=True)
+        (reserved/'keep').write_bytes(b'foreign')
+        with self.assertRaisesRegex(ValueError,'未知'):
+            snapshots.prepare(self.repo,other,self.base,ws)
+        self.assertEqual((reserved/'keep').read_bytes(),b'foreign')
+        self.assertFalse(other.exists())
+        self.assertEqual(self.files(self.repo),before)
 
     def test_interrupted_creation_and_mutated_private_refs_refuse_reuse(self):
         real=snapshots._git

@@ -81,7 +81,28 @@ def alias_root():
     return value
 
 
-def build_path(value, *, prefer_junction=False):
+def _plain_spelling(path):
+    text = str(path)
+    return text.isascii() and not any(c.isspace() for c in text)
+
+
+def compatibility_build_drive():
+    """Bind a managed cache to the drive actually available in this logon, if needed."""
+    if os.name != 'nt':
+        return None
+    parent = alias_root()
+    if _plain_spelling(_short_path(parent)):
+        return None
+    parent.mkdir(parents=True, exist_ok=True)
+    short = Path(_short_path(parent))
+    if _plain_spelling(short):
+        return None
+    from .windows_build_alias import retained_spelling
+    spelling = retained_spelling(parent)
+    return str(spelling) if spelling != parent else None
+
+
+def build_path(value, *, prefer_junction=False, persistent=False):
     """Resolve a build spelling without moving the files used by Make or GCC.
 
     Prefer native 8.3 names. On volumes without them, keep a deterministic
@@ -93,8 +114,13 @@ def build_path(value, *, prefer_junction=False):
     # until the build root itself exceeds 180 leaves normal ASCII workspaces
     # beyond Make's path limit. A requested build alias is always compact.
     compact = prefer_junction
-    if os.name != 'nt' or (str(path).isascii() and not compact):
+    if os.name != 'nt' or (_plain_spelling(path) and not compact):
         return str(path)
+    def display(alias, suffix):
+        if not persistent and not _plain_spelling(alias) and _is_junction(alias):
+            from .windows_build_alias import retained_spelling
+            return str(retained_spelling(alias.parent)/alias.name/suffix)
+        return str(alias/suffix)
     for root, alias in sorted(_BUILD_ALIASES.items(), key=lambda item: len(str(item[0])), reverse=True):
         # Compact build paths have one deterministic alias per exact directory.
         # Reusing an ancestor would make CMake's cache/database spelling depend
@@ -104,11 +130,11 @@ def build_path(value, *, prefer_junction=False):
         # On volumes without 8.3 names the alias root may itself be Unicode.
         # An ASCII suffix adds no further encoding constraint. Reuse the
         # whole tool tree, so driver-relative ../lib and ../libexec survive.
-        if (path.is_relative_to(root) and str(path.relative_to(root)).isascii()
+        if (path.is_relative_to(root) and _plain_spelling(path.relative_to(root))
                 and (not compact or _is_junction(alias))):
             if resolved_path(alias) != root:
                 raise ValueError(f'路径别名未指向原目录: {alias} -> {root}')
-            return str(alias/path.relative_to(root))
+            return display(alias,path.relative_to(root))
     # A tool-side workspace may contain a Chinese project name even when the
     # package directory itself is ASCII. Aliasing only the package left that
     # suffix unchanged and ARM ar/ranlib could fail in CMake's compiler probe.
@@ -126,7 +152,7 @@ def build_path(value, *, prefer_junction=False):
     alias = Path(_short_path(root))
     # CMake expands native 8.3 names back to long Unicode paths in Makefiles.
     # A virtual junction keeps deeply nested build/probe paths short as well.
-    if compact or not str(alias).isascii():
+    if compact or not _plain_spelling(alias):
         import hashlib
         import time
         # Studio gives each worker its own TEMP. Build references in CMakeCache
@@ -154,7 +180,7 @@ def build_path(value, *, prefer_junction=False):
     if resolved_path(alias) != root:
         raise ValueError(f'路径别名未指向原目录: {alias} -> {root}')
     _BUILD_ALIASES[root] = alias
-    return str(alias/path.relative_to(root))
+    return display(alias,path.relative_to(root))
 
 
 def bundle_root():

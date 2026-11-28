@@ -53,7 +53,7 @@ def recover_review_tree(workspace, pinned, progress=print):
         identity = dict(version=2, project_id=workspace.project_id, tree=canonical(tree), sha=sha,
                         repository=canonical(private), frozen_id=pinned['frozen_git']['id'], status='READY')
     else:
-        private = no_links(home/'repository.git')
+        private = workspace.private_git_repository(tree)
         identity = dict(version=1, project_id=workspace.project_id, source=canonical(repo),
                         tree=canonical(tree), sha=sha, repository=canonical(private), status='READY')
     state = read_json(marker)

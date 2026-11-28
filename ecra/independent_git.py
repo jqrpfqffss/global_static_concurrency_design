@@ -409,6 +409,27 @@ def _unregistered_destination(repository, tree):
                for field in listing.split(b'\0') if field.startswith(b'worktree '))
 
 
+def _add_detached(repository, tree, sha, hooks=None):
+    def checkout(repo, path):
+        arguments = ('worktree', 'add', '--detach', str(path), sha)
+        if hooks is None:
+            _git(repo, *arguments)
+        else:
+            _checkout_git(repo, hooks, *arguments)
+
+    try:
+        checkout(repository, tree)
+    except ValueError as exc:
+        if os.name != 'nt' or "'$GIT_DIR' too big" not in str(exc) or not _unregistered_destination(repository, tree):
+            raise
+        from .portable import build_path
+        # Git writes these spellings into its long-lived worktree registration.
+        short_repository = build_path(repository, prefer_junction=True, persistent=True)
+        short_tree = Path(build_path(tree.parent, prefer_junction=True, persistent=True))/tree.name
+        _progress(f'Git 报告内部路径过长，使用已核实的目录别名建立同一工作树 {tree}')
+        checkout(short_repository, short_tree)
+
+
 def _prepare_frozen_tree(tree, sha, workspace, frozen):
     # The pin checks the complete object store before use and publication.
     # Here checkout consumes those objects; recheck ownership and metadata on
@@ -446,16 +467,7 @@ def _prepare_frozen_tree(tree, sha, workspace, frozen):
         tree.parent.mkdir(parents=True, exist_ok=True)
         hooks = _empty_hooks(repository.parents[1]/'empty-hooks')
         _progress(f'建立独立工作树 {tree}，固定提交 {sha}')
-        try:
-            _checkout_git(repository, hooks, 'worktree', 'add', '--detach', str(tree), sha)
-        except ValueError as exc:
-            if os.name != 'nt' or "'$GIT_DIR' too big" not in str(exc) or not _unregistered_destination(repository, tree):
-                raise
-            from .portable import build_path
-            short_repository = build_path(repository, prefer_junction=True)
-            short_tree = Path(build_path(tree.parent, prefer_junction=True))/tree.name
-            _progress(f'Git 报告内部路径过长，使用已核实的目录别名建立同一工作树 {tree}')
-            _checkout_git(short_repository, hooks, 'worktree', 'add', '--detach', str(short_tree), sha)
+        _add_detached(repository, tree, sha, hooks)
     _owned(repository, tree, sha)
     from .git_diff import _relative_worktree_gitdir
     _relative_worktree_gitdir(repository, tree, sha)
@@ -485,7 +497,7 @@ def prepare(source, tree, sha, workspace, *, allow_legacy_project=False):
     _git(source, 'cat-file', '-e', sha + '^{commit}')
     before = _capture(source)
     home = workspace.git_admin_home(tree)
-    repository = no_links(home/'repository.git')
+    repository = workspace.private_git_repository(tree)
     marker = no_links(home/'state.json')
     identity = dict(version=1, project_id=workspace.project_id, source=canonical(source),
                     tree=canonical(tree), sha=sha, repository=canonical(repository))
@@ -511,8 +523,8 @@ def prepare(source, tree, sha, workspace, *, allow_legacy_project=False):
             if _capture(source) != before:
                 raise ValueError('原 Git 输入在核对时改变，请重新扫描')
             return dict(repository=str(repository), sha=sha)
-    elif tree.exists():
-        raise ValueError('目标含历史或未知工作树；原数据完整保留，请选择新的独立数据根重扫')
+    elif tree.exists() or os.path.lexists(repository):
+        raise ValueError(f'目标含历史或未知工作树或镜像；保留 {tree} 和 {repository}，请核对所有权或选择新的独立数据根重扫')
     else:
         home.mkdir(parents=True)
     _state(marker, dict(identity, status='REFRESHING' if saved else 'CREATING'), replace=bool(saved))
@@ -522,6 +534,8 @@ def prepare(source, tree, sha, workspace, *, allow_legacy_project=False):
         _git(repository, '-c', 'gc.auto=0', 'fetch', '--no-auto-maintenance',
              '--no-write-fetch-head', '--force', '--prune', str(source), '+refs/*:refs/*')
     else:
+        repository.parent.mkdir(parents=True, exist_ok=True)
+        repository.mkdir()
         _git(source, 'clone', '--mirror', '--no-hardlinks', '--', str(source), str(repository))
     if (repository/'objects/info/alternates').exists():
         raise ValueError('独立 Git 仍依赖外部对象；保留现场，禁止使用')
@@ -550,7 +564,7 @@ def prepare(source, tree, sha, workspace, *, allow_legacy_project=False):
         raise ValueError('复制期间原 Git 引用/配置改变；保留现场，请重新扫描')
     if not saved:
         tree.parent.mkdir(parents=True, exist_ok=True)
-        _git(repository, 'worktree', 'add', '--detach', str(tree), sha)
+        _add_detached(repository, tree, sha)
     _owned(repository, tree, sha)
     from .git_diff import _relative_worktree_gitdir
     _relative_worktree_gitdir(repository, tree, sha)

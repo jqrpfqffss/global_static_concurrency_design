@@ -13,6 +13,7 @@ class StudioWorkspaceTests(unittest.TestCase):
         from ecra.portable import tool_environment,tool_path
         with tempfile.TemporaryDirectory(prefix='ECRA 工具 中文 ') as folder:
             root=Path(folder).resolve();binary=root/'tools/arm-gcc/bin/arm-none-eabi-gcc.exe'
+            (root/'portable-lock.json').write_text('{}', encoding='utf-8')
             binary.parent.mkdir(parents=True);binary.write_bytes(b'fixture')
             helper=root/'tools/arm-gcc/libexec/cc1.exe';helper.parent.mkdir();helper.write_bytes(b'fixture helper')
             with patch('ecra.portable.bundle_root',return_value=root),patch.dict('ecra.portable._BUILD_ALIASES',{},clear=True):

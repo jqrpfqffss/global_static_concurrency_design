@@ -239,6 +239,15 @@ class WorkspaceResolver:
     def git_admin_home(self, tree):
         return no_links(Path(self.project_workspace)/'git-snapshots'/Path(self.worktree_root).name/Path(tree).name)
 
+    def private_git_repository(self, tree):
+        legacy = no_links(self.git_admin_home(tree)/'repository.git')
+        if os.name != 'nt' or legacy.exists():
+            return legacy
+        # Git for Windows expands junctions inside the .git file it writes to
+        # each worktree. Keep the physical path of a new mirror short as well.
+        identity = digest((Path(self.worktree_root).name, Path(tree).name))[:16]
+        return no_links(Path(self.project_workspace)/'g'/identity)
+
     def initialize(self):
         self.verify_paths()
         from .data_transfer import register_location
@@ -362,7 +371,12 @@ def build_path(root, analysis):
     if label.anchor or '..' in label.parts:
         raise ValueError(f'analysis.cmake.build_dir 只能使用工程内的相对标签；实际构建边界为 {ws.build_root}: {label}')
     # Actual source tree + settings bind separate commits and workspace builds.
-    key = digest(dict(source=canonical(root), cmake=settings, workspace=canonical(ws.workspace_root)))[:24]
+    identity = dict(source=canonical(root), cmake=settings, workspace=canonical(ws.workspace_root))
+    from .portable import compatibility_build_drive
+    drive = compatibility_build_drive()
+    if drive:
+        identity['build_drive'] = drive
+    key = digest(identity)[:24]
     return no_links(Path(ws.build_root)/key)
 
 
