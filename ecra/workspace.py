@@ -34,9 +34,6 @@ def no_links(path):
     return resolved_path(path)
 
 
-_MOVE_TOOL = '当前工具位于 C 盘。请将整个 ECRA 工具目录移动到 D/E 等非 C 盘的可写目录后重新运行。'
-
-
 def _local_path(value, label):
     path = Path(value)
     if not path.is_absolute() or '..' in path.parts:
@@ -50,8 +47,6 @@ def _local_path(value, label):
 
 def managed_root():
     tool = resolved_path(TOOL_ROOT)
-    if os.name == 'nt' and tool.drive.casefold() == 'c:':
-        raise ValueError(f'{_MOVE_TOOL} 实际工具目录: {tool}')
     _local_path(tool, 'ECRA 工具目录')
     if not tool.is_dir():
         raise ValueError(f'ECRA 工具目录不存在或不可访问: {tool}')
@@ -63,7 +58,7 @@ def managed_path(value, *, label='ECRA 写入路径'):
     root = managed_root()
     raw = _local_path(value, label)
     path = no_links(raw)
-    if not path.is_relative_to(root) or (os.name == 'nt' and path.drive.casefold() == 'c:'):
+    if not path.is_relative_to(root):
         raise ValueError(f'{label} 位于当前工具的数据区域之外: {path}；请使用 {root} 内的路径，'
                          '旧数据可从 Studio「数据与共享」只读迁移。')
     return path

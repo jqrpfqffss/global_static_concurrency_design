@@ -1006,7 +1006,7 @@ def _command(args, scopes):
     try:
         from .studio_preferences import startup_selection
         from .runtime_storage import initialize
-        from .workspace import control_path, managed_path, using_data_root
+        from .workspace import control_path, using_data_root
         selection = startup_selection(args.data_root)
         if selection['source'] in {'STARTUP_ARGUMENT', 'ENVIRONMENT', 'RECOVERY_DEFAULT'}:
             scopes.enter_context(using_data_root(selection['root']))
@@ -1061,7 +1061,7 @@ def _command(args, scopes):
             root = args.project.resolve()
             if not root.is_dir():
                 raise ValueError(f"工程目录不存在: {root}")
-            path = (managed_path(resolve_config_path(root, args.config), label='init 配置保存路径')
+            path = (resolve_config_path(root, args.config)
                     if args.config else control_path('config', 'semantics.yaml'))
             if path.exists():
                 raise ValueError(f"唯一配置已存在，不覆盖: {path}；请直接编辑 project.root 切换项目")

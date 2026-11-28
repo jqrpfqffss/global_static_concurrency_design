@@ -11,22 +11,26 @@ if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitOperatingSystem) { t
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $sources = Import-PowerShellDataFile -Path (Join-Path $PSScriptRoot 'config/portable_sources.psd1')
 . (Join-Path $PSScriptRoot 'scripts/portable_common.ps1')
-$outputRoot = [IO.Path]::GetFullPath($OutputDir)
-$cacheRoot = [IO.Path]::GetFullPath($CacheDir)
-$separator = [IO.Path]::DirectorySeparatorChar
-if ($outputRoot -eq $cacheRoot -or $outputRoot.StartsWith($cacheRoot.TrimEnd('\','/') + $separator, [StringComparison]::OrdinalIgnoreCase) -or
-    $cacheRoot.StartsWith($outputRoot.TrimEnd('\','/') + $separator, [StringComparison]::OrdinalIgnoreCase)) { throw 'OutputDir/CacheDir must not overlap.' }
-$bundle = Join-Path $outputRoot 'ECRA-Portable'
-$zip = Join-Path $outputRoot 'ECRA-Portable.zip'
-if ((Test-Path -LiteralPath $bundle) -or (Test-Path -LiteralPath $zip)) {
-    throw "Output already exists; preserve its user configuration. Select a new -OutputDir or move the old bundle/ZIP: $outputRoot"
-}
-New-Item -ItemType Directory -Path $outputRoot, $cacheRoot -Force | Out-Null
+$outputRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
+$cacheRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CacheDir)
+$stageParent = Join-Path $PSScriptRoot 'workspace/.ecra/pk'
+$stage = Join-Path $stageParent ([guid]::NewGuid().ToString('N').Substring(0,12))
+Assert-ChildPath $PSScriptRoot $stage
+[IO.Directory]::CreateDirectory($stage) | Out-Null
+$bundle = Join-Path $stage 'ECRA-Portable'
+$evidence = Join-Path $stage 'qa'
+[IO.Directory]::CreateDirectory($evidence) | Out-Null
+Write-Host "Build and acceptance evidence: $evidence"
+try {
+    [IO.Directory]::CreateDirectory($outputRoot) | Out-Null
+    $probe = Join-Path $outputRoot ('.ecra-write-' + [guid]::NewGuid().ToString('N'))
+    $stream = [IO.FileStream]::new($probe, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write,
+        [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
+    $stream.Dispose()
+} catch { throw "Cannot create or write the selected output directory '$outputRoot'. Select a writable -OutputDir and retry. $_" }
 $downloadRoot = Join-Path $cacheRoot 'downloads'
 $wheelRoot = Join-Path $cacheRoot 'wheels'
 New-Item -ItemType Directory -Path $downloadRoot, $wheelRoot -Force | Out-Null
-$evidence = Join-Path $outputRoot 'portable-evidence'
-New-Item -ItemType Directory -Path $evidence -Force | Out-Null
 $packTemp = Join-Path $evidence 'pack-tmp'
 New-Item -ItemType Directory -Path $packTemp -Force | Out-Null
 $env:TEMP = $env:TMP = $env:TMPDIR = $env:SQLITE_TMPDIR = $packTemp
@@ -90,7 +94,7 @@ try {
     foreach ($file in Get-ChildItem -LiteralPath $studioSource -File -Filter '*.py') {
         Copy-Item -LiteralPath $file.FullName -Destination $studioOut
     }
-    Copy-DirectoryContents (Join-Path $studioSource 'web') (Join-Path $studioOut 'web')
+    Copy-ReleaseResources (Join-Path $studioSource 'web') (Join-Path $studioOut 'web')
     $sampleOut = Join-Path $studioOut 'sample_assets'
     New-Item -ItemType Directory -Path $sampleOut | Out-Null
     foreach ($name in @('sample.json', 'stm32-demo.ecra-report')) {
@@ -100,7 +104,7 @@ try {
     }
     $configOut = Join-Path $bundle 'config'
     New-Item -ItemType Directory -Path $configOut | Out-Null
-    foreach ($name in @('semantics.yaml', 'review_context.md', 'concurrency_cases.md')) {
+    foreach ($name in @('review_context.md', 'concurrency_cases.md')) {
         Copy-Item -LiteralPath (Join-Path (Join-Path $PSScriptRoot 'config') $name) -Destination $configOut
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'scripts/validate_portable.py') -Destination (Join-Path $bundle 'validate_portable.py')
@@ -143,6 +147,9 @@ try {
         '--no-index','--find-links',$wheelRoot,'--only-binary',':all:','--no-compile','--target',$sitePackages,
         '-r',(Join-Path $bundle 'requirements-studio.txt'))
     $null = Invoke-Checked 'Studio dependency consistency' $python @('-m','pip','check')
+    $null = Invoke-Checked 'Install relocatable first-use configuration' $python @('-B','-c',
+        'from pathlib import Path; import sys; from ecra.config import CMAKE_TEMPLATE; Path(sys.argv[1]).write_bytes(CMAKE_TEMPLATE.encode())',
+        (Join-Path $configOut 'semantics.yaml'))
     $toolsDir = Join-Path $bundle 'tools'
     New-Item -ItemType Directory -Path $toolsDir | Out-Null
     Copy-DirectoryContents $cmakeBase (Join-Path $toolsDir 'cmake')
@@ -154,6 +161,11 @@ try {
     Copy-DirectoryContents $armBase (Join-Path $toolsDir 'arm-gcc')
     $gitOmitted = @()
     Copy-DirectoryContents $gitRoot (Join-Path $toolsDir 'git')
+    foreach ($asset in @($runtime, (Join-Path $toolsDir 'cmake'), (Join-Path $toolsDir 'ninja'),
+            (Join-Path $toolsDir 'mingw'), (Join-Path $toolsDir 'arm-gcc'), (Join-Path $toolsDir 'git'))) {
+        $cacheReceipt = Join-Path $asset '.portable-receipt.json'
+        if ([IO.File]::Exists($cacheReceipt)) { Remove-OutputChild $bundle $cacheReceipt }
+    }
     # GCM is a separate optional authentication/UI component. Official
     # MinGit can include its .NET Framework/Avalonia distribution, which
     # is not an offline runtime for the local-only comparison feature.
@@ -230,13 +242,17 @@ try {
     $lock = @{ versions=@{git=$gitVersion.Substring(12);python=$sources.PythonVersion;cmake=$sources.CMakeVersion;ninja=$sources.NinjaVersion;
             mingw=$sources.MinGWVersion;make=$sources.MakeVersion;arm=$sources.ArmGccVersion};
         version_patterns=$patterns; dependencies=@{libclang=$sources.LibClangVersion;PyYAML=$sources.PyYamlVersion};
-        sources=@{git=$gitOrigin;python=$pythonBase;cmake=$cmakeBase;ninja=$ninjaBase;mingw=$mingwBase;make=$makeBase;arm=$armBase;vc_runtime=$vcBase}; actual_versions=$actualVersions;
+        sources=@{git='tools/git';python='runtime';cmake='tools/cmake';ninja='tools/ninja';mingw='tools/mingw';
+            make='tools/mingw/bin/mingw32-make.exe';arm='tools/arm-gcc';vc_runtime='runtime'};
+        git_entry_sha256=$gitOrigin.entry_sha256; actual_versions=$actualVersions;
         vc_runtime_version=$sources.VcRuntimeVersion;
         git_runtime_version=$gitVersion;
         git_omitted_optional_components=$gitOmitted;
         make_adapter=$makeAdapter;
         omitted_optional_components=$omitted;
         cmake_distribution_note='Official Kitware 3.29.6 differs from JetBrains IDE bundle build 1; check actual version below.' }
+    @{git=$gitOrigin;python=$pythonBase;cmake=$cmakeBase;ninja=$ninjaBase;mingw=$mingwBase;make=$makeBase;arm=$armBase;vc_runtime=$vcBase} |
+        ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $evidence 'build-origins.json') -Encoding UTF8
     $lock | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $bundle 'portable-lock.json') -Encoding UTF8
     # The same launcher opens Studio on double-click and keeps explicit CLI
     # arguments compatible. No runtime data or Node installation is shipped.
@@ -246,13 +262,13 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs/portable-usage.txt') -Destination (Join-Path $bundle 'README.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs/portable-usage.txt') -Destination (Join-Path $bundle 'CLI-README.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs/rearchitecture/portable-preview-readme.txt') -Destination (Join-Path $bundle 'README.txt') -Force
-    Copy-DirectoryContents (Join-Path $PSScriptRoot 'docs/rearchitecture') (Join-Path $bundle 'docs/rearchitecture')
+    Copy-ReleaseResources (Join-Path $PSScriptRoot 'docs/rearchitecture') (Join-Path $bundle 'docs/rearchitecture') @('evidence','acceptance')
     # Keep the user-guide links usable in a source-free distribution. Copy only
     # documentation files/assets, excluding workspace QA data and dev tooling.
     foreach ($manual in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'docs') -File -Filter '*.md') {
         Copy-Item -LiteralPath $manual.FullName -Destination (Join-Path $bundle ('docs/' + $manual.Name))
     }
-    Copy-DirectoryContents (Join-Path $PSScriptRoot 'docs/assets') (Join-Path $bundle 'docs/assets')
+    Copy-ReleaseResources (Join-Path $PSScriptRoot 'docs/assets') (Join-Path $bundle 'docs/assets')
     [IO.File]::WriteAllText((Join-Path $bundle 'STUDIO-GUIDE.md'),
         "# ECRA Studio 操作说明`r`n`r`n双击 ECRA.cmd 打开本地工作台。首次使用见[启动、扫描、确认与交接教程](docs/studio-v81-user-tutorial.md)，日常处理见[查看与人工确认](docs/studio-v91-results-guide.md)。数据位置和能力边界见[用户操作说明](docs/rearchitecture/portable-and-user-guide.md)。`r`n`r`n本包仍为开发验收候选，完整重构发布门禁未全部通过。技术证据见[需求追踪](docs/rearchitecture/01-requirements-traceability.md)与[验收记录](docs/rearchitecture/performance-and-acceptance.md)。`r`n", [Text.Encoding]::UTF8)
     $commit = 'unknown (source archive or Git unavailable)'
@@ -285,7 +301,7 @@ try {
         throw 'Acceptance created runtime data inside the distribution. Preserve it as evidence and rebuild in a new OutputDir; never package or automatically delete it.'
     }
     if (-not $SkipZip) {
-        $candidate = Join-Path $outputRoot 'ECRA-Portable.candidate.zip'
+        $candidate = Join-Path $stage 'ECRA-Portable.candidate.zip'
         if (Test-Path -LiteralPath $candidate) { throw "Previous failed candidate exists: $candidate" }
         [IO.Compression.ZipFile]::CreateFromDirectory($bundle,$candidate,[IO.Compression.CompressionLevel]::Optimal,$true)
         # Extracted acceptance files (including local Junctions) remain in evidence.
@@ -300,11 +316,14 @@ try {
             # 'config/concurrency_cases.md' is verified by the full file manifest.
             $null = Invoke-Checked 'ZIP extracted isolated acceptance' (Join-Path $extracted 'runtime/python.exe') @('-B',
                 (Join-Path $extracted 'validate_portable.py'),'--bundle',$extracted,'--work',(Join-Path $evidence 'zip-extracted'))
-            Move-Item -LiteralPath $candidate -Destination $zip
-            Write-Receipt $zip 'ECRA build; full extracted isolated acceptance passed'
     }
-    Write-Host "Portable acceptance passed: $bundle"
-    if (-not $SkipZip) { Write-Host "ZIP: $zip"; Get-FileHash -LiteralPath $zip -Algorithm SHA256 | Format-List }
+    $publishArgs = @('-B',(Join-Path $PSScriptRoot 'scripts/publish_portable.py'),'--bundle',$bundle,'--output',$outputRoot)
+    if (-not $SkipZip) { $publishArgs += @('--archive',$candidate) }
+    $publication = Invoke-Checked "Publish verified release to '$outputRoot'" $python $publishArgs
+    $publication | Set-Content -LiteralPath (Join-Path $evidence 'publication.json') -Encoding UTF8
+    $published = $publication | ConvertFrom-Json
+    Write-Host "Portable acceptance passed: $($published.bundle)"
+    if (-not $SkipZip) { Write-Host "ZIP: $($published.zip)  SHA-256: $($published.sha256)" }
 } catch {
     $message = "Portable build FAILED: $_"
     $message | Set-Content -LiteralPath (Join-Path $evidence 'failure.txt') -Encoding UTF8

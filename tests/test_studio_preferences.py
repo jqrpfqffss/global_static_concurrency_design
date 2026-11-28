@@ -66,6 +66,10 @@ class StudioPreferenceTests(unittest.TestCase):
             self.assertEqual(prefs.startup_selection()['source'],'ENVIRONMENT')
             self.assertEqual(prefs.startup_selection(argument)['root'],argument.resolve())
             self.assertEqual(prefs.startup_selection(argument)['source'],'STARTUP_ARGUMENT')
+        with patch.dict(os.environ,ECRA_DATA_ROOT='stale-relative-location'):
+            self.assertEqual(prefs.startup_selection(argument)['root'],argument.resolve())
+            with self.assertRaises(ValueError):
+                prefs.startup_selection()
         with self.assertRaises(prefs.PreferenceError):user_data_root()
         self.assertEqual(prefs.startup_selection()['source'],'RECOVERY_DEFAULT')
         self.assertEqual(file.read_bytes(),b'corrupt setting')

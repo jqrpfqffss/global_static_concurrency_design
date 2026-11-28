@@ -15,7 +15,7 @@ py -3.10 -m pip install -r requirements-studio.txt
 py -3.10 run_ecra.py ui
 ```
 
-只安装 `requirements.txt` 即可运行静态 CLI。默认运行数据在当前工具目录的 `workspace/`。源码版使用仓库根目录，便携版使用解压根目录。启动目录和 Python 位置可以不同。Windows 上请把整套工具放在非 C 盘可写目录。旧数据迁移和升级步骤见[工具数据目录](docs/workspace-storage.md)。
+只安装 `requirements.txt` 即可运行静态 CLI。默认运行数据在当前工具目录的 `workspace/`。源码版使用仓库根目录，便携版使用解压根目录。启动目录和 Python 位置可以不同。Windows 上请把整套工具放在当前用户可写的目录。旧数据迁移和升级步骤见[工具数据目录](docs/workspace-storage.md)。
 
 **新版 v82 界面请先看[布局与操作指南](docs/studio-v82-layout-guide.md)**：目录/源码可放大，人工确认、覆盖、历史和日志使用新的工作区布局。完整验证范围见[128号记录](docs/rearchitecture/128-engineering-workspace-usability.md)。
 
@@ -59,7 +59,7 @@ Diff 只分析所选分支/tag 的固定提交；暂存、未暂存和未跟踪�
 
 ### 把源码和已有缓存迁移到新电脑打包
 
-1. 在旧电脑上复制**整个项目源码和完整的 `.tools-cache/` 目录**到新电脑，保持两者相邻。例如：
+1. 在旧电脑上复制项目源码及打包用的离线资产到新电脑。默认在源码旁读取 `.tools-cache/`，也可以用 `-CacheDir` 指向单独的依赖目录。例如：
 
    ```text
    D:\ECRA\
@@ -96,7 +96,7 @@ Diff 只分析所选分支/tag 的固定提交；暂存、未暂存和未跟踪�
    .\dist\ECRA-Portable\ecra.cmd --help
    ```
 
-   内置 Python 应显示 `Python 3.10.9`，以 `config/portable_sources.psd1` 和包内 `portable-lock.json` 的实际收据为准。打包脚本会自检内置 Python、依赖、CMake、Ninja 和 ARM 工具链，还会解压生成的 ZIP 再检查一次。最终交付文件为 `dist\ECRA-Portable.zip`。已有目录或 ZIP 时脚本会拒绝覆盖；请用 `-OutputDir D:/ECRA-build-new` 选择新的输出目录，保留旧包及配置。
+   内置 Python 应显示 `Python 3.10.9`，以 `config/portable_sources.psd1` 和包内 `portable-lock.json` 的实际收据为准。打包脚本会自检内置 Python、依赖、CMake、Ninja 和 ARM 工具链，还会解压生成的 ZIP 再检查一次。最终交付文件为 `dist\ECRA-Portable.zip`。可传入 `-OutputDir "I:/发布 交付"` 选择任意可写目录。目录不存在时自动创建。首次发布使用 ECRA-Portable；遇到同名文件或目录时，新目录、ZIP 和收据共享一个新后缀，旧产物和配置保留。脚本打印实际路径和 SHA-256。打包和两次自检使用工具 workspace/.ecra/pk 中的独立目录。
 
 **系统安装的 Python 不决定便携包版本。** 准备和打包脚本使用缓存中的嵌入式 Python 3.10.9 与匹配的 cp310 依赖 wheel。不要只修改版本号；更换便携 Python 需要同步调整运行时、路径文件及依赖 wheel，并重新通过实际自检。
 

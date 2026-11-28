@@ -1,12 +1,12 @@
 # ECRA 工具数据目录
 
-将源码仓库或完整便携包放在非 C 盘的可写目录。双击 `ECRA.cmd` 打开 Studio。命令行可从其他目录运行 `py -3.10 D:/ECRA/run_ecra.py run --config D:/ECRA/config/semantics.yaml`。便携包自带嵌入式 Python，直接在解压目录运行。启动窗口显示工具根、数据根和回环浏览器地址。Studio 的“设置与验收状态 → 工具数据目录”可查看和打开当前目录。
+将源码仓库或完整便携包放在当前用户可写的目录。双击 `ECRA.cmd` 打开 Studio。命令行可从其他目录运行 `py -3.10 D:/ECRA/run_ecra.py run --config D:/ECRA/config/semantics.yaml`。便携包自带嵌入式 Python，直接在解压目录运行。启动窗口显示工具根、数据根和回环浏览器地址。Studio 的“设置与验收状态 → 工具数据目录”可查看和打开当前目录。
 
 默认数据根是实际工具目录的 `workspace/`。扫描及数据库位于 `scans/`，项目配置和专用构建位于 `projects/`，任务、临时上传和日志保存在归属明确的工作目录中。报告包、人工确认增量和诊断 ZIP 保存到当前数据根的 `exports/`，可从 Studio 打开所在目录。工具级的启动偏好、配置编辑、暂存、迁移收据和 OpenCode 凭据副本在 `workspace/.ecra/`。Git 与 CMake 的 Windows Junction 别名在 `workspace/a/`。
 
 旧 YAML 中的 `location: user` 和 `output_dir: .ecra` 继续使用工具数据目录。主动选择其他数据根时，`--data-root`、`ECRA_DATA_ROOT` 和 `analysis.output.custom_dir` 仅接受当前工具的 `workspace` 或 `workspace/data-roots/` 下的绝对路径。清除指向旧目录的启动覆盖后再使用迁移功能。需要通过 `--config` 或 `ECRA_CONFIG_HOME` 读取原工程配置时，配置可留在原位置。Studio 的案例和背景编辑及 CLI 的默认 `init` 保存到工具工作区。
 
-工具在 C 盘时，移动整个目录后再启动。若窗口提示 Junction、路径长度或编码限制，优先使用类似 `D:\ECRA` 的非 C 盘短英文目录。Windows 工具链在部分中文、空格或深路径下需要 8.3 短名称，或需要工具内有足够短的英文别名路径。不可写、磁盘已满或活动目录损坏时，应按错误中显示的实际路径处理。
+ECRA 在工具目录内为编译器建立短路径别名。操作系统和所选工具链的实际路径能力决定能否完成构建。不可写、磁盘已满或活动目录损坏时，应按错误中显示的实际路径处理。
 
 ## 迁移旧 Studio 数据
 

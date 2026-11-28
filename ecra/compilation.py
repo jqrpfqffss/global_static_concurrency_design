@@ -189,8 +189,7 @@ def configure_cmake(root, analysis, progress, build_firmware, *, project=None, d
                      effective_target=None, build_type=variant, reason=reason, candidates=[])
     if diagnostics is not None:
         diagnostics.update(target=None, target_selection=selection, variant=variant, cmake_steps=records)
-    if not protected:
-        check_previous_selection(root, build, resolve_target)
+    prior = None if protected else check_previous_selection(root, build, resolve_target)
 
     if empty:
         try:
@@ -202,6 +201,12 @@ def configure_cmake(root, analysis, progress, build_firmware, *, project=None, d
         owned = True
 
     will_clean = settings.get('clean_before_configure', False) and build_firmware
+    # A cold configure executes compiler detection and writes a different
+    # build graph from an incremental configure. Replay its starting state
+    # only in this verified, ECRA-owned tree. Ordinary warm scans keep it.
+    if prior and prior.get('cold_configure') and owned and (disk/'CMakeCache.txt').is_file() and not will_clean:
+        progress('原目标检查点来自首次配置；已验证原始输入，在专属构建目录中重建相同的配置条件。')
+        will_clean = True
     if will_clean:
         progress('清理 CMake 构建目录…')
         previous_cache = read_cache(build)
@@ -209,6 +214,7 @@ def configure_cmake(root, analysis, progress, build_firmware, *, project=None, d
         records.append(dict(stage='clean', command=['clean-build-tree', str(build)], exit_code=0,
                             previous_cache=previous_cache))
 
+    cold_configure = not (disk/'CMakeCache.txt').is_file()
     cache, _ = check_cache(build, root, generator, make, allow_external)
     if bundle_root():
         for key in ('CC', 'CXX', 'ASM'):
@@ -426,7 +432,7 @@ def configure_cmake(root, analysis, progress, build_firmware, *, project=None, d
     if consumed:
         verify_consumed_files(consumed)
         if not protected:
-            save_selection(root, build, selection, consumed, api.index)
+            save_selection(root, build, selection, consumed, api.index, cold_configure=cold_configure)
     audit_database(rows if resolve_target else None)
     if settings.get('build', True) and build_firmware:
         command = [cmake, '--build', build_command_path, '--config', variant]

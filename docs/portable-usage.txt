@@ -2,7 +2,7 @@ ECRA Windows Full Portable（Windows 10 1903+ / Windows 11 x64）
 
 双击 ECRA.cmd 打开 Studio；首次在“新建工程”配置真实固件与构建，开始扫描后在
 工作台查看结果和覆盖范围。人工确认需显式保存；关闭浏览器后，使用同一数据根再次
-启动即可继续。把整套工具解压到非 C 盘可写目录，默认保存到解压根目录的 workspace。
+启动即可继续。把整套工具解压到当前用户可写的目录，默认保存到解压根目录的 workspace。
 如需选择其他数据根，请使用 workspace/data-roots 下的数据目录。关闭启动窗口或 Ctrl+C
 停止服务；仅关闭浏览器标签不会停止服务。操作说明见 STUDIO-GUIDE.md。
 
@@ -51,7 +51,7 @@ doctor 会列出 Git 实际路径和版本。旧包可对照 portable-lock.json 
    report 重新生成只读投影，不会重新验证旧源码。退出码 2 表示仍有待办/覆盖缺口，
    不是全工程安全；失败和中断查看实际阶段及日志，不删除旧结果以重试。
    ECRA 按工具链需要使用 8.3 短名称或 workspace/a 下的 ASCII Junction。
-   无法取得足够短的英文路径时，请将整套工具移到类似 D:\ECRA 的非 C 盘短英文目录。
+   无法取得足够短的英文路径时，请将整套工具移到类似 D:\ECRA 的较短的可写目录。
    CMake 会将自身路径解析回真实目录，因此还为同一 GNU Make 4.4.1 增加
    Windows activeCodePage=UTF-8 manifest。所有非资源代码段保持不变，不改变
    Make 版本或构建逻辑；原始/产物 SHA256 和适配配方在 tools/mingw/make-utf8.json

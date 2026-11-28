@@ -44,11 +44,12 @@ def test_default_ignores_cwd_and_replaces_cached_temporary_directory(tool, tmp_p
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows drives and Junctions')
-def test_c_drive_and_junction_are_rejected_before_data_is_created(tool, tmp_path, monkeypatch):
+def test_explicit_tool_drive_and_junction_before_data_is_created(tool, tmp_path, monkeypatch):
+    from ecra.workspace import managed_root
     with monkeypatch.context() as options:
         options.setattr('ecra.workspace.TOOL_ROOT', Path(r'C:\Windows'))
-        with pytest.raises(ValueError, match='当前工具位于 C 盘'):
-            initialize()
+        # Resolve only. Never create test data under the Windows installation.
+        assert managed_root() == Path(r'C:\Windows\workspace')
     junction = tool/'workspace'
     _junction(junction, Path(r'C:\Windows'))
     try:
@@ -63,16 +64,17 @@ def test_c_drive_and_junction_are_rejected_before_data_is_created(tool, tmp_path
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows build aliases')
-def test_short_alias_does_not_fall_back_when_native_short_names_are_unavailable(tool, monkeypatch):
+def test_unicode_tool_without_short_names_uses_its_own_build_alias(tool, monkeypatch):
     renamed = tool.with_name('工具 中文 路径')
     tool.rename(renamed)
     monkeypatch.setattr('ecra.workspace.TOOL_ROOT', renamed)
     monkeypatch.setattr('ecra.portable._short_path', str)
     output = renamed/'workspace/projects/data/build'
-    with pytest.raises(ValueError, match='短英文目录'):
-        build_path(output, prefer_junction=True)
+    output.mkdir(parents=True)
+    alias = Path(build_path(output, prefer_junction=True))
     assert alias_root() == renamed/'workspace/a'
-    assert not any(alias_root().iterdir())
+    assert alias.parent == alias_root()
+    assert alias.resolve() == output.resolve()
 
 
 def test_saved_data_root_and_retired_location_follow_a_moved_tool(tool, monkeypatch):

@@ -132,9 +132,6 @@ def build_path(value, *, prefer_junction=False):
             raise ValueError(f'短路径 Junction 不能指向别名目录及其父目录: {parent} / {root}')
         parent.mkdir(parents=True,exist_ok=True)
         parent = Path(_short_path(parent))
-        if not str(parent).isascii() or ' ' in str(parent) or len(str(parent))+33 > 120:
-            raise ValueError(f'工具内无法取得足够短的无空格英文构建别名: {parent}；'
-                             r'请将整个工具移动到类似 D:\ECRA 的非 C 盘短英文目录。')
         alias = parent/hashlib.sha256(str(root).casefold().encode('utf-8')).hexdigest()[:32]
         try:
             if not os.path.lexists(alias):

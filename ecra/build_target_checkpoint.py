@@ -74,9 +74,10 @@ def check_previous_selection(root, build, eligible):
     # Before an owned clean would discard the actual graph, reject missing,
     # replaced or edited evidence from the original attempt.
     verify_consumed_files(prior['inputs'])
+    return prior
 
 
-def save_selection(root, build, decision, inputs, index):
+def save_selection(root, build, decision, inputs, index, *, cold_configure):
     state = _task.get()
     if state is None:
         return
@@ -92,6 +93,7 @@ def save_selection(root, build, decision, inputs, index):
     if side in records and records[side]['signature'] != signature:
         raise ValueError('重新配置的 CMake 目标或选择依据与原检查点不同；请发起新扫描')
     records[side] = dict(source=str(root), build=str(build), signature=signature,
-                         selection=decision, inputs={file:dict(status='OK', sha256=row['sha256'])
+                         selection=decision, cold_configure=cold_configure,
+                         inputs={file:dict(status='OK', sha256=row['sha256'])
                                                      for file, row in inputs.items()})
     _write(path, records)

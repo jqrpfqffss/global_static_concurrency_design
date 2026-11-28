@@ -199,6 +199,23 @@ function Copy-DirectoryContents([string]$From, [string]$To) {
     }
 }
 
+function Copy-ReleaseResources([string]$From, [string]$To, [string[]]$ExcludeDirectories = @()) {
+    # Only documentation and frontend assets are read here. A previous release
+    # can legitimately be anywhere inside the source checkout.
+    [IO.Directory]::CreateDirectory($To) | Out-Null
+    foreach ($item in Get-ChildItem -LiteralPath $From -Force) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked release resource: $($item.FullName)" }
+        if ($item.PSIsContainer) {
+            if ($item.Name -in $ExcludeDirectories -or $item.Name -like '.ecra-publish-*' -or
+                ((Test-Path -LiteralPath (Join-Path $item.FullName 'portable-lock.json') -PathType Leaf) -and
+                 (Test-Path -LiteralPath (Join-Path $item.FullName 'ECRA.cmd') -PathType Leaf))) { continue }
+            Copy-ReleaseResources $item.FullName (Join-Path $To $item.Name)
+        } elseif ($item.Name -notmatch '^ECRA-Portable(?:-[a-f0-9]{12})?\.zip(?:\.receipt\.json)?$') {
+            [IO.File]::Copy($item.FullName, (Join-Path $To $item.Name))
+        }
+    }
+}
+
 function Write-Receipt([string]$File, [string]$Origin) {
     $receipt = @{ source = $Origin; sha256 = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash;
         size = (Get-Item -LiteralPath $File).Length; recorded_utc = [datetime]::UtcNow.ToString('o') }

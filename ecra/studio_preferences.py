@@ -77,8 +77,6 @@ def startup_selection(explicit=None):
     """Reuse the workspace resolver; only a bad saved default enters recovery."""
     from .workspace import studio_data_root, default_user_data_root
     if explicit is not None:
-        if os.environ.get('ECRA_DATA_ROOT'):
-            studio_data_root(os.environ['ECRA_DATA_ROOT'], label='ECRA_DATA_ROOT')
         return dict(root=studio_data_root(explicit, label='--data-root'), source='STARTUP_ARGUMENT', warning=None)
     if os.environ.get('ECRA_DATA_ROOT'):
         return dict(root=studio_data_root(), source='ENVIRONMENT', warning=None)

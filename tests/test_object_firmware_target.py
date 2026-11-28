@@ -50,6 +50,31 @@ add_custom_target(app_M2 ALL
 
 
 @pytest.mark.parametrize('generator', ['MinGW Makefiles', 'Ninja'])
+def test_first_configure_and_scan_share_target_checkpoint(firmware, tmp_path, generator):
+    from ecra.build_target_checkpoint import task_selection
+    if not shutil.which('mingw32-make' if generator == 'MinGW Makefiles' else 'ninja'):
+        pytest.skip('requires the actual generator')
+    if generator == 'MinGW Makefiles' and os.name != 'nt':
+        pytest.skip('requires Windows MinGW Makefiles')
+    root, cfg = firmware
+    cfg['analysis']['cmake'].update(generator=generator, clean_before_configure=False)
+    folder = tmp_path/'task'
+    folder.mkdir()
+    write_json(folder/'semantics.yaml', cfg)
+    with task_selection(folder):
+        before, first = prepare(root, cfg)
+        after, second = prepare(root, cfg)
+        assert first['cmake_target_selection'] == second['cmake_target_selection']
+        assert second['cmake_target_selection']['effective_target'] == 'app_elf'
+        assert [row['source'] for row in before] == [row['source'] for row in after]
+        assert len(after) == 2
+        with (root/'value.c').open('a') as stream:
+            stream.write('\nint different;\n')
+        with pytest.raises(ValueError):
+            prepare(root, cfg)
+
+
+@pytest.mark.parametrize('generator', ['MinGW Makefiles', 'Ninja'])
 @pytest.mark.parametrize('link_objects', ['ON', 'OFF'])
 def test_object_only_target(firmware, generator, link_objects):
     if not shutil.which('mingw32-make' if generator == 'MinGW Makefiles' else 'ninja'):

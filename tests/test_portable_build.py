@@ -447,15 +447,33 @@ if (-not $rejected) { throw 'Unsafe cleanup was accepted' }
         self.assertEqual(outside.read_text(),'preserve')
 
     def test_existing_bundle_configuration_is_not_overwritten(self):
+        from scripts.publish_portable import publish, sha256
         config = self.root/'ECRA-Portable/config/semantics.yaml'
         config.parent.mkdir(parents=True)
         config.write_text('project: {root: USER_CUSTOM_PATH}\n')
         original = config.read_bytes()
-        result = subprocess.run([self.shell,'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass',
-            '-File',str(self.repo/'build_portable.ps1'),'-OutputDir',str(self.root)],capture_output=True,timeout=30,env=self.env)
-        self.assertNotEqual(result.returncode,0)
-        self.assertIn(b'Output already exists',result.stdout+result.stderr)
+        bundle = self.root/'staged'
+        bundle.mkdir()
+        (bundle/'entry.txt').write_bytes(b'verified release')
+        manifest = bundle/'FILES.sha256.json'
+        manifest.write_text(json.dumps({'entry.txt': sha256(bundle/'entry.txt')}))
+        archive = self.root/'candidate.zip'
+        import zipfile
+        with zipfile.ZipFile(archive, 'w') as packet:
+            packet.write(bundle/'entry.txt', 'ECRA-Portable/entry.txt')
+        old_zip = self.root/'ECRA-Portable.zip'
+        old_zip.write_bytes(archive.read_bytes())
+        old_hash = sha256(old_zip)
+        result = publish(bundle, self.root, archive)
+        self.assertNotEqual(Path(result['zip']), old_zip)
+        self.assertEqual(sha256(Path(result['zip'])), old_hash)
+        before = set(self.root.iterdir())
+        (bundle/'entry.txt').write_bytes(b'interrupted build')
+        with self.assertRaisesRegex(ValueError, 'SHA-256'):
+            publish(bundle, self.root, archive)
+        self.assertEqual(set(self.root.iterdir()), before)
         self.assertEqual(config.read_bytes(),original)
+        self.assertEqual(sha256(old_zip), old_hash)
 
 
 if __name__ == '__main__':

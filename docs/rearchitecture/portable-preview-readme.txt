@@ -6,7 +6,7 @@ ECRA Studio 开发验收候选（完整重构发布门禁尚未通过）
 
 示例来自仓库代码的2TU实际ARM对象编译/Clang扫描；未链接固件、未验板，不代表用户工程。程序内资产只读，打开后保存在工具的 workspace 中；重复打开保留确认。
 
-请把整套工具解压到非 C 盘可写目录，例如 D:\ECRA。数据默认位于解压根目录的 workspace，可从 Studio 的“工具数据目录”打开。自选的数据根必须位于 workspace/data-roots 内。移动或升级时保留完整 workspace。AppData 旧数据按 docs/workspace-storage.md 只读迁移，校验后再由用户决定清理。
+请把整套工具解压到当前用户可写的目录，例如 D:\ECRA。数据默认位于解压根目录的 workspace，可从 Studio 的“工具数据目录”打开。自选的数据根必须位于 workspace/data-roots 内。移动或升级时保留完整 workspace。AppData 旧数据按 docs/workspace-storage.md 只读迁移，校验后再由用户决定清理。
 
 完整写保护/dirty隔离、全局外存求解、全部大型full/Diff/32GB/磁盘目标、巨型历史合并/缺证据降级，以及全部U01–U24/G1–G8仍未通过。干净离线物理机、系统DPI和工程师盲测待验。不要把阶段候选称为完整发布。
 
