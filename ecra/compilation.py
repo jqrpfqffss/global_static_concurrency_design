@@ -155,8 +155,10 @@ def configure_cmake(root, analysis, progress, build_firmware, *, project=None, d
             if not make:
                 raise ValueError('Unix Makefiles 需要兼容的 make 环境；本包提供 MinGW Makefiles 和 Ninja')
         lock = read_json(bundle_root()/'portable-lock.json')
+        from .portable import required_tool_versions
+        patterns = required_tool_versions(bundle_root(), lock)
         for tool in ('cmake', name):
-            probe = probe_tool(tool, lock['version_patterns'].get(tool))
+            probe = probe_tool(tool, patterns.get(tool))
             if not probe.get('matching', probe['running']):
                 raise ValueError(f'Portable 工具版本不匹配: {probe}')
     args = settings.get('args', [])

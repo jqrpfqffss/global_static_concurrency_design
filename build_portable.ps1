@@ -64,6 +64,8 @@ try {
     $pythonBase = Resolve-Asset 'python' $PythonSource $sources.PythonArchive
     $vcBase = Resolve-Asset 'vc-runtime' $VcRuntimeSource $sources.VcRuntimeArchive
     $cmakeBase = Resolve-Asset 'cmake' (Select-LocalSource $CMakeSource 'cmake.exe') $sources.CMakeArchive
+    $unicodeArchive = Join-Path $downloadRoot $sources.CMakeUnicodeArchive
+    Assert-Archive $unicodeArchive $sources.Sha256[$sources.CMakeUnicodeArchive]
     $ninjaBase = Resolve-Asset 'ninja' (Select-LocalSource $NinjaSource 'ninja.exe') $sources.NinjaArchive
     $mingwBase = Resolve-Asset 'mingw' (Select-LocalSource $MinGWSource 'gcc.exe') $sources.MinGWArchive
     $armBase = Resolve-Asset 'arm-gcc' (Select-LocalSource $ArmGccSource 'arm-none-eabi-gcc.exe') $sources.ArmGccArchive
@@ -155,6 +157,13 @@ try {
     $toolsDir = Join-Path $bundle 'tools'
     New-Item -ItemType Directory -Path $toolsDir | Out-Null
     Copy-DirectoryContents $cmakeBase (Join-Path $toolsDir 'cmake')
+    $unicodeStage = Join-Path $stage 'cmake-unicode-extract'
+    [IO.Compression.ZipFile]::ExtractToDirectory($unicodeArchive, $unicodeStage)
+    $unicodeCMake = Join-Path $toolsDir 'cmake-unicode'
+    $unicodeDistribution = Join-Path $unicodeStage ([IO.Path]::GetFileNameWithoutExtension($sources.CMakeUnicodeArchive))
+    [IO.Directory]::Move($unicodeDistribution, $unicodeCMake)
+    $unicodeVersion = Invoke-Checked 'Check Unicode CMake distribution' (Join-Path $unicodeCMake 'bin/cmake.exe') @('--version')
+    if (($unicodeVersion -split "\r?\n")[0] -ne ('cmake version ' + $sources.CMakeUnicodeVersion)) { throw "Unexpected Unicode CMake distribution: $unicodeVersion" }
     Copy-DirectoryContents $ninjaBase (Join-Path $toolsDir 'ninja')
     $ninjaLicense = Join-Path $downloadRoot $sources.NinjaLicenseArchive
     Assert-Archive $ninjaLicense
@@ -251,6 +260,7 @@ try {
         git_runtime_version=$gitVersion;
         git_omitted_optional_components=$gitOmitted;
         make_adapter=$makeAdapter;
+        cmake_unicode=@{version=$sources.CMakeUnicodeVersion;source='tools/cmake-unicode';archive_sha256=$sources.Sha256[$sources.CMakeUnicodeArchive]};
         omitted_optional_components=$omitted;
         cmake_distribution_note='Official Kitware 3.29.6 differs from JetBrains IDE bundle build 1; check actual version below.' }
     @{git=$gitOrigin;python=$pythonBase;cmake=$cmakeBase;ninja=$ninjaBase;mingw=$mingwBase;make=$makeBase;arm=$armBase;vc_runtime=$vcBase} |

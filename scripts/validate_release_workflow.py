@@ -31,7 +31,7 @@ def studio(engine, data, evidence):
     command = subprocess.list2cmdline([str(p) for p in argv])
     env = dict(os.environ, PYTHONUTF8='1', PYTHONDONTWRITEBYTECODE='1', PYTHONHASHSEED='0')
     if (engine / 'runtime/python.exe').is_file():
-        windows = Path(env['SystemRoot'])
+        windows = Path(os.environ['SystemRoot'])
         env['PATH'] = os.pathsep.join(map(str, (windows / 'System32', windows)))
     with log.open('xb') as stream:
         process = subprocess.Popen(f'cmd.exe /d /s /c "{command}"', cwd=evidence, env=env,

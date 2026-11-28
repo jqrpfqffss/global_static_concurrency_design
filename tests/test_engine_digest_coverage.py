@@ -18,12 +18,18 @@ class EngineDigestCoverageTests(unittest.TestCase):
         # These are the shipped identities immediately preceding storage cleanup.
         from ecra.common import digest
         files = workflow._engine_files()
-        for before in ('17fce9b07cd0f6844a6e69b7ba12fbea46e0e186314240958ff146f917c55086',
-                       'ab16b8e233bf7645b725f7cab21668a310006decdf2eea46a818002cb6eaa126',
-                       'e730bce988e5d041b1f1c6cf287b15f64f5532470776b9953551ecd515da1c65'):
-            self.assertTrue(workflow.matches_static_engine(before))
+        released = ('17fce9b07cd0f6844a6e69b7ba12fbea46e0e186314240958ff146f917c55086',
+                    'ab16b8e233bf7645b725f7cab21668a310006decdf2eea46a818002cb6eaa126',
+                    'e730bce988e5d041b1f1c6cf287b15f64f5532470776b9953551ecd515da1c65')
+        for current in released:
+            for before in released:
+                self.assertTrue(workflow.matches_static_engine(before, current=current))
+        self.assertTrue(workflow.matches_static_engine(engine_digest()))
         files['analysis.py'] = 'different-static-engine'
         self.assertFalse(workflow.matches_static_engine(digest(files)))
+        with patch.object(workflow, '_engine_files', return_value=files):
+            for before in released:
+                self.assertFalse(workflow.matches_static_engine(before))
 
     def test_digest_includes_classification_and_phase_modules(self):
         seen = []

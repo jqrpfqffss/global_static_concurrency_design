@@ -134,7 +134,9 @@ class Acceptance:
                 note='Package self-checks do not certify OpenCode. Run validate_opencode_project.py against this package with explicit CLI/model/checkpoint.'))
         self.env = os.environ.copy()
         windows = Path(self.env.get('SystemRoot', r'C:\Windows'))
-        self.env['PATH'] = os.pathsep.join(map(str, [bundle/'runtime', bundle/'tools/cmake/bin',
+        from ecra.portable import cmake_distribution
+        cmake_root = cmake_distribution(bundle)
+        self.env['PATH'] = os.pathsep.join(map(str, [bundle/'runtime', cmake_root/'bin',
             bundle/'tools/ninja', bundle/'tools/mingw/bin', bundle/'tools/mingw/opt/bin', bundle/'tools/arm-gcc/bin',
             windows/'System32', windows, windows/'System32/Wbem', windows/'System32/WindowsPowerShell/v1.0']))
         self.env['PYTHONDONTWRITEBYTECODE'] = '1'
@@ -153,7 +155,7 @@ class Acceptance:
                     'C_INCLUDE_PATH','CPLUS_INCLUDE_PATH','LIBRARY_PATH','GCC_EXEC_PREFIX','COMPILER_PATH',
                     'CMAKE_GENERATOR','CMAKE_MAKE_PROGRAM','CMAKE_TOOLCHAIN_FILE','INCLUDE','LIB'):
             self.env.pop(key, None)
-        self.cmake = tool_root/'cmake/bin/cmake.exe'
+        self.cmake = tool_root/cmake_root.name/'bin/cmake.exe'
         self.make = tool_root/'mingw/bin/mingw32-make.exe'
         self.python = bundle/'runtime/python.exe'
         self.gcc = tool_root/'mingw/bin/gcc.exe'
@@ -195,7 +197,8 @@ class Acceptance:
             raise ValueError(f'Validator must run with bundled Python: {sys.executable}')
         if not lock.get('git_runtime_version') or not lock['version_patterns'].get('git'):
             raise ValueError('Full Portable lock must identify the included Git runtime and version pattern')
-        for name, pattern in lock['version_patterns'].items():
+        from ecra.portable import required_tool_versions
+        for name, pattern in required_tool_versions(self.bundle, lock).items():
             exe = str(self.bundle/'tools/git/cmd/git.exe') if name == 'git' else shutil.which(name, path=self.env['PATH'])
             if not exe or not Path(exe).resolve().is_relative_to(self.bundle):
                 raise ValueError(f'PATH selected external/missing tool: {name}: {exe}')
@@ -436,7 +439,7 @@ SECTIONS { .isr_vector : { KEEP(*(.isr_vector)) } > FLASH
                          'STUDIO-GUIDE.md','docs/rearchitecture/portable-and-user-guide.md',
                          'config/semantics.yaml','config/review_context.md','config/concurrency_cases.md',
                          'runtime/python.exe','runtime/python310.zip','runtime/python310._pth',
-                         'runtime/msvcp140.dll','tools/cmake/bin/cmake.exe','tools/ninja/ninja.exe',
+                         'runtime/msvcp140.dll','tools/cmake/bin/cmake.exe','tools/cmake-unicode/bin/cmake.exe','tools/ninja/ninja.exe',
                          'tools/mingw/bin/gcc.exe','tools/mingw/bin/g++.exe','tools/mingw/bin/mingw32-make.exe',
                          'tools/arm-gcc/bin/arm-none-eabi-gcc.exe'):
                 if not (self.bundle/name).is_file():

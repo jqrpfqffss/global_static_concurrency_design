@@ -1,5 +1,6 @@
 """Portable tool selection and diagnostics; no changes to analysis semantics."""
 import json
+from functools import lru_cache
 import os
 from pathlib import Path
 import shutil
@@ -165,6 +166,25 @@ def bundle_root():
     return root if (root / 'portable-lock.json').is_file() else None
 
 
+@lru_cache(maxsize=8)
+def cmake_distribution(root):
+    """Keep existing projects on their original CMake when its Windows paths are usable."""
+    if os.name == 'nt' and not str(root).isascii():
+        lock = json.loads((root/'portable-lock.json').read_text('utf-8-sig'))
+        if 'cmake_unicode' in lock:
+            return root/'tools/cmake-unicode'
+    return root/'tools/cmake'
+
+
+def required_tool_versions(root, lock):
+    import re
+    patterns = dict(lock.get('version_patterns', {}))
+    if root and cmake_distribution(root).name == 'cmake-unicode':
+        version = re.escape(lock['cmake_unicode']['version'])
+        patterns['cmake'] = rf'(?m)^cmake version {version}(\s|$)'
+    return patterns
+
+
 def tool_environment():
     """Build processes see bundled tools and Windows only; review keeps host PATH."""
     from .runtime_storage import child_environment
@@ -174,7 +194,7 @@ def tool_environment():
         # Keep GCC's bin/libexec siblings, without aliasing an ancestor of workspace.
         build_path(root/'tools')
         windows = Path(env.get('SystemRoot', r'C:\Windows'))
-        paths = [root/'runtime', root/'tools/cmake/bin', root/'tools/ninja',
+        paths = [root/'runtime', cmake_distribution(root)/'bin', root/'tools/ninja',
                  root/'tools/mingw/bin', root/'tools/mingw/opt/bin', root/'tools/arm-gcc/bin',
                  windows/'System32', windows, windows/'System32/Wbem',
                  windows/'System32/WindowsPowerShell/v1.0']
@@ -212,7 +232,7 @@ def tool_path(name):
                          '请将通过验收的完整 ZIP 解压到新目录，并按升级说明保留 workspace。')
     if root and name in paths:
         build_path(root/'tools')
-        path = root/'tools'/paths[name]
+        path = cmake_distribution(root)/'bin/cmake.exe' if name == 'cmake' else root/'tools'/paths[name]
         if not path.is_file():
             raise ValueError(f'Portable 缺少工具: {path}；重新生成完整包')
         return build_path(path)
@@ -350,7 +370,7 @@ def diagnostics(libclang_file=None):
     """Actual version probes, even if project configuration subsequently fails."""
     root = bundle_root()
     lock = json.loads((root/'portable-lock.json').read_text(encoding='utf-8-sig')) if root else {}
-    required = lock.get('version_patterns', {})
+    required = required_tool_versions(root, lock)
     tools = {'python': dict(path=sys.executable, version=sys.version.split()[0], running=True,
                            matching=not root or sys.version.split()[0] == lock['versions']['python'])}
     for name in ('cmake', 'ninja', 'gcc', 'g++', 'mingw32-make', 'arm-none-eabi-gcc'):

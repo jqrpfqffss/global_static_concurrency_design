@@ -12,7 +12,7 @@ class DataBusy(ValueError):
 
 class DataActivity:
     def __init__(self, data_root, *, exclusive=False, purpose='storage', read_only=False, wait=0):
-        if purpose not in {'storage','scan-budget','cleanup-job','legacy-import','storage-policy','api','root-transfer','export-job','import-job','report-import'}:raise ValueError('未知数据活动锁')
+        if purpose not in {'storage','scan-budget','cleanup-job','legacy-import','storage-policy','api','root-transfer','export-job','import-job','report-import','git-checkout'}:raise ValueError('未知数据活动锁')
         self.root=no_links(data_root) if read_only else managed_path(data_root)
         self.exclusive=exclusive
         self.purpose=purpose

@@ -13,6 +13,7 @@ import sys
 import time
 import traceback
 import urllib.request
+import uuid
 
 TOOL=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(TOOL))
@@ -42,9 +43,11 @@ def main():
     def inventory(root):
         return {p.relative_to(root).as_posix():(sha256(p) if p.is_file() else None,p.stat().st_size if p.is_file() else None,p.stat().st_mtime_ns) for p in [root,*root.rglob('*')]}
     original_inventory=inventory(args.firmware);fixture_before=inventory(fixture)
-    log=(work/'server.log').open('w',encoding='utf-8');session=work/'session.json'
+    slot=args.engine.resolve()/'workspace/data-roots'/('directory-'+uuid.uuid4().hex[:12])
+    receipt['data_root']=str(slot)
+    log=(work/'server.log').open('w',encoding='utf-8');session=slot/'work/session.json'
     flags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
-    server=subprocess.Popen([str(args.python),'-B','-X','utf8','-m','ecra.studio','--data-root',str(work/'data'),
+    server=subprocess.Popen([str(args.python),'-B','-X','utf8','-m','ecra.studio','--data-root',str(slot),
         '--no-browser','--session-file',str(session)],cwd=args.engine,env=dict(os.environ,PYTHONIOENCODING='utf-8'),
         stdout=log,stderr=subprocess.STDOUT,creationflags=flags)
     browser=context=playwright=None
@@ -68,7 +71,12 @@ def main():
         page.on('request',lambda request:receipt['external_requests'].append(request.url) if not request.url.startswith(base) else None)
         page.goto(info['url']);page.get_by_role('link',name='工程配置',exact=True).click()
         def button(name):return page.get_by_role('button',name=name,exact=True)
-        def field(name):return page.get_by_label(name,exact=True)
+        def field(name):
+            if name=='高级完整 YAML':
+                expect(page.locator('details.advanced-yaml > summary')).to_be_visible()
+                summary=page.locator('details.advanced-yaml:not([open]) > summary')
+                if summary.count():summary.click()
+            return page.get_by_label(name,exact=True)
         def passed(name):receipt['tests'].append(dict(name=name,status='PASS',related=['U02','H2','H5']))
         def dialog(title):return page.get_by_role('dialog',name=title,exact=True)
         def open_dialog(title,trigger):
@@ -92,7 +100,7 @@ def main():
         view=open_dialog('选择变量纳入目录','从目录树纳入')
         view.get_by_label('要浏览的绝对目录',exact=True).fill(str(outside));view.get_by_role('button',name='打开目录',exact=True).click()
         expect(view.get_by_role('alert')).to_contain_text('不能超出');expect(view.get_by_role('button',name='使用此目录',exact=True)).to_be_disabled()
-        view.get_by_role('button',name='返回工程根目录',exact=True).click();wait_path(view,fixture)
+        view.get_by_role('button',name='工程根目录',exact=True).click();wait_path(view,fixture)
         expect(view.get_by_role('button',name='使用此目录',exact=True)).to_be_enabled()
         passed('scope_escape_reports_real_error_and_disables_stale_directory_selection')
         view.get_by_label('筛选当前层目录',exact=True).fill('范围, ')
@@ -106,8 +114,9 @@ def main():
         assert pages==[f'范围, {i:03d}' for i in range(137)]
         expect(view.get_by_role('button',name='下一页目录',exact=True)).to_be_disabled()
         for _ in range(2):view.get_by_role('button',name='上一页目录',exact=True).click();expect(view.get_by_role('button',name='使用此目录',exact=True)).to_be_enabled()
-        view.get_by_role('button',name='进入 范围, 005',exact=True).click();expect(view.get_by_role('button',name='进入 子目录 中文',exact=True)).to_be_visible()
-        view.get_by_role('button',name='进入 子目录 中文',exact=True).click();expect(view.get_by_role('button',name='使用此目录',exact=True)).to_be_enabled()
+        view.get_by_role('option',name='范围, 005',exact=True).dblclick();expect(view.get_by_role('option',name='子目录 中文',exact=True)).to_be_visible()
+        view.get_by_role('option',name='子目录 中文',exact=True).dblclick();wait_path(view,fixture/'范围, 005'/'子目录 中文')
+        expect(view.get_by_role('button',name='使用此目录',exact=True)).to_be_enabled()
         view.get_by_role('button',name='使用此目录',exact=True).click()
         included=str(Path('范围, 005')/'子目录 中文')
         expect(field('变量定义纳入目录（每行一个，空表示全部）')).to_have_value('Keep, manual\n'+included)
@@ -116,8 +125,9 @@ def main():
         expect(field('排除变量清单目录（每行一个，仍参与调用恢复）')).to_have_value('Vendor First')
         view=open_dialog('选择变量排除目录','从目录树排除');view.get_by_label('筛选当前层目录',exact=True).fill('范围, ')
         view.get_by_role('button',name='筛选目录',exact=True).click();expect(view.get_by_role('button',name='下一页目录',exact=True)).to_be_enabled()
-        view.get_by_role('button',name='下一页目录',exact=True).click();expect(view.get_by_role('button',name='进入 范围, 099',exact=True)).to_be_visible()
-        view.get_by_role('button',name='进入 范围, 099',exact=True).click();expect(view.get_by_role('button',name='使用此目录',exact=True)).to_be_enabled()
+        view.get_by_role('button',name='下一页目录',exact=True).click();expect(view.get_by_role('option',name='范围, 099',exact=True)).to_be_visible()
+        view.get_by_role('option',name='范围, 099',exact=True).dblclick();wait_path(view,fixture/'范围, 099')
+        expect(view.get_by_role('button',name='使用此目录',exact=True)).to_be_enabled()
         view.get_by_role('button',name='使用此目录',exact=True).click()
         expect(field('排除变量清单目录（每行一个，仍参与调用恢复）')).to_have_value('Vendor First\n范围, 099')
         passed('exclude_cancel_and_paged_selection_keep_existing_literal_entries')
@@ -135,7 +145,7 @@ def main():
         raw=raw.replace('analysis:\n','analysis:\n  allow_external_toolchain: true\n',1)+'\n# 保留用户原文\nfuture: {enabled: true, label: "on"}\n'
         editor.fill(raw);button('检查配置与工具路径').click();expect(button('保存独立配置')).to_be_enabled()
         button('保存独立配置').click();expect(page.get_by_role('status').filter(has_text='配置已保存')).to_be_visible()
-        profile_path=next((work/'data/projects').glob('*/profiles/*.yaml'));assert profile_path.read_bytes().decode()==raw
+        profile_path=next((slot/'projects').glob('*/profiles/*.yaml'));assert profile_path.read_bytes().decode()==raw
         page.reload();button('F030 目录选择 · 打开完整 YAML').click();expect(editor).to_have_value(raw)
         button('上一步').click();expect(field('变量定义纳入目录（每行一个，空表示全部）')).to_have_value('Keep, manual\n'+included)
         button('下一步').click();expect(editor).to_have_value(raw)

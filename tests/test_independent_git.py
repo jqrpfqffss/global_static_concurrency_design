@@ -56,6 +56,23 @@ class IndependentGitTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'GIT_CONFIG_COUNT'):
                 snapshots.check_frozen(frozen, self.ws)
 
+    def test_interrupted_checkout_retries_same_owned_destination(self):
+        before = self.files(self.repo)
+        frozen = snapshots.freeze(self.repo, self.ws)
+        original = snapshots._checkout_git
+        def interrupted(root, hooks, *args):
+            if args[:2] == ('worktree', 'add'):
+                raise ValueError('injected stopped checkout')
+            return original(root, hooks, *args)
+        with patch.object(snapshots, '_checkout_git', side_effect=interrupted):
+            with self.assertRaisesRegex(ValueError, 'injected stopped'):
+                snapshots.prepare_frozen(self.tree, self.head, self.ws, frozen)
+        self.assertFalse(self.tree.exists())
+        snapshots.prepare_frozen(self.tree, self.head, self.ws, frozen)
+        self.assertEqual(self.git(self.tree, 'rev-parse', 'HEAD'), self.head)
+        self.assertIn('READY', (self.ws.git_admin_home(self.tree)/'state.json').read_text())
+        self.assertEqual(self.files(self.repo), before)
+
     def test_fixed_worktree_preserves_all_original_git_source_and_dirty_bytes(self):
         (self.repo/'a.c').write_bytes(b'int staged;\n');self.git(self.repo,'add','a.c')
         (self.repo/'a.c').write_bytes(b'int later_dirty;\n');(self.repo/'untracked.h').write_bytes(b'#define VALUE 3\n')

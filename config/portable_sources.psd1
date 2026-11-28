@@ -7,6 +7,9 @@
     CMakeArchive = 'cmake-3.29.6-windows-x86_64.zip'
     CMakeUrl = 'https://github.com/Kitware/CMake/releases/download/v3.29.6/cmake-3.29.6-windows-x86_64.zip'
     CMakeChecksumUrl = 'https://github.com/Kitware/CMake/releases/download/v3.29.6/cmake-3.29.6-SHA-256.txt'
+    CMakeUnicodeVersion = '4.3.3'
+    CMakeUnicodeArchive = 'cmake-4.3.3-windows-x86_64.zip'
+    CMakeUnicodeUrl = 'https://github.com/Kitware/CMake/releases/download/v4.3.3/cmake-4.3.3-windows-x86_64.zip'
 
     GitVersion = '2.56.1.windows.1'
     GitArchive = 'MinGit-2.56.1-64-bit.zip'
@@ -51,6 +54,7 @@
         'MinGit-2.56.1-64-bit.zip' = '4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd'
         'python-3.10.9-embed-amd64.zip' = '8712433e84811fb8fcf877beabe12f86cb843c94bb1cac62c43e2d717a87b2ad'
         'cmake-3.29.6-windows-x86_64.zip' = '5c648eac06c33477e510bae14ce1f969e9abb38992b71f245633b182fccb474d'
+        'cmake-4.3.3-windows-x86_64.zip' = '935ade9e5e8723583c07f44c5592cea2a1c8f65c56ca7e07b34c025c880e0bd6'
         'x86_64-14.2.0-release-mcf-seh-ucrt-rt_v12-rev0.7z' = '80fa0d1dd58c9eed4ca9d21f6e5a83e3262978aed0a2b4994296a0ee5809503e'
         'vc-redist-14.44.35211.0-x64.exe' = 'cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b'
     }

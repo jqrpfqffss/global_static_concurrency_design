@@ -50,8 +50,11 @@ try {
     [IO.File]::WriteAllText((Join-Path $dest 'keep.txt'),'preserve this unrelated file')
     $state.free_before = (Get-Volume -DriveLetter $part.DriveLetter).SizeRemaining
     if ($state.free_before -ge (Get-Item -LiteralPath $file).Length) { throw 'Volume is not constrained as intended' }
-    & $Python -B (Join-Path $PSScriptRoot 'publish_portable.py') --bundle $sourceRoot --archive $file --output $dest --zip-only --expected-sha256 $sourceHash *> (Join-Path $work 'disk-full.log')
-    $state.enospc_exit = $LASTEXITCODE
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $Python -B (Join-Path $PSScriptRoot 'publish_portable.py') --bundle $sourceRoot --archive $file --output $dest --zip-only --expected-sha256 $sourceHash *> (Join-Path $work 'disk-full.log')
+        $state.enospc_exit = $LASTEXITCODE
+    } finally { $ErrorActionPreference = 'Stop' }
     if ($state.enospc_exit -eq 0 -or (Get-Content -LiteralPath (Join-Path $work 'disk-full.log') -Raw) -notmatch '112|Errno 28|space|空间') { throw 'Expected real disk-full diagnostic' }
     $state.old_after_enospc = (Get-FileHash -LiteralPath $old).Hash
     if ($state.old_after_enospc -ne $sourceHash -or [IO.File]::ReadAllText((Join-Path $dest 'keep.txt')) -ne 'preserve this unrelated file' -or @(Get-ChildItem -LiteralPath $dest -Force).Count -ne 2) { throw 'Unexpected changes to destination after ENOSPC' }
@@ -63,8 +66,11 @@ try {
     $ro = @($disk | Get-Partition | Where-Object DriveLetter)
     if ($ro.Count -ne 1) { throw 'Expected a single mounted destination on the test image' }
     $dest = Join-Path ($ro[0].DriveLetter + ':\') 'existing output'
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $sourceRoot 'build_portable.ps1') -OutputDir $dest -CacheDir $CacheDir -ZipOnly *> (Join-Path $work 'readonly.log')
-    $state.readonly_exit = $LASTEXITCODE
+    try {
+        $ErrorActionPreference = 'Continue'
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $sourceRoot 'build_portable.ps1') -OutputDir $dest -CacheDir $CacheDir -ZipOnly *> (Join-Path $work 'readonly.log')
+        $state.readonly_exit = $LASTEXITCODE
+    } finally { $ErrorActionPreference = 'Stop' }
     if ($state.readonly_exit -eq 0 -or (Get-Content -LiteralPath (Join-Path $work 'readonly.log') -Raw) -notmatch 'selected output directory') { throw 'Expected explicit failure for the chosen read-only destination' }
     if ((Get-FileHash -LiteralPath (Join-Path $dest 'ECRA-Portable.zip')).Hash -ne $sourceHash) { throw 'Original archive changed' }
     $state.passed = $true

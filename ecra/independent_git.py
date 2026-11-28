@@ -396,6 +396,20 @@ def freeze(source, workspace):
 
 def prepare_frozen(tree, sha, workspace, frozen):
     """Attach a version tree to a fixed repository without refreshing refs."""
+    from .storage_activity import DataActivity
+    with DataActivity(workspace.project_workspace, exclusive=True, purpose='git-checkout'):
+        return _prepare_frozen_tree(tree, sha, workspace, frozen)
+
+
+def _unregistered_destination(repository, tree):
+    if os.path.lexists(tree):
+        return False
+    listing = _git(repository, 'worktree', 'list', '--porcelain', '-z')
+    return all(Path(field[9:].decode('utf-8')).resolve() != tree
+               for field in listing.split(b'\0') if field.startswith(b'worktree '))
+
+
+def _prepare_frozen_tree(tree, sha, workspace, frozen):
     # The pin checks the complete object store before use and publication.
     # Here checkout consumes those objects; recheck ownership and metadata on
     # both sides of that operation without repeating a full fsck twice.
@@ -409,26 +423,45 @@ def prepare_frozen(tree, sha, workspace, frozen):
     marker = no_links(home/'state.json')
     identity = dict(version=2, project_id=workspace.project_id, tree=canonical(tree), sha=sha,
                     repository=canonical(repository), frozen_id=frozen['id'])
-    creating = not home.exists()
-    if not creating:
-        if (not marker.is_file() or marker.with_name('state.json.pending').exists()
-                or json.loads(marker.read_text('utf-8')) != dict(identity, status='READY')):
-            raise _layout_error(tree, '准备固定工作树', [f'建立未完成或所有权改变，保留登记 {marker}；可选择新的工具数据根重试'])
+    attach = publish = not home.exists()
+    if home.exists():
+        if not marker.is_file() or no_links(marker.with_name('state.json.pending')).exists():
+            raise _layout_error(tree, '复核工作树登记', [f'所有权收据缺失或写入未完成，保留 {marker}；请核对登记再重试'])
+        saved = json.loads(marker.read_text('utf-8'))
+        if saved == dict(identity, status='CREATING'):
+            publish = True
+            attach = _unregistered_destination(repository, tree)
+            if not attach:
+                _owned(repository, tree, sha)
+                if _git(tree, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored'):
+                    raise _layout_error(tree, '恢复中断的工作树', ['工作树含有未验证的更改，保留文件；请核对后重试'])
+        elif saved != dict(identity, status='READY'):
+            raise _layout_error(tree, '复核工作树登记', [f'所有权与提交或固定镜像不符，保留登记 {marker}'])
     else:
-        if tree.exists():
+        if not _unregistered_destination(repository, tree):
             raise ValueError('固定工作树目标包含未知数据；保留现场，禁止接管')
         home.mkdir(parents=True)
         _state(marker, dict(identity, status='CREATING'))
+    if attach:
         tree.parent.mkdir(parents=True, exist_ok=True)
         hooks = _empty_hooks(repository.parents[1]/'empty-hooks')
         _progress(f'建立独立工作树 {tree}，固定提交 {sha}')
-        _checkout_git(repository, hooks, 'worktree', 'add', '--detach', str(tree), sha)
+        try:
+            _checkout_git(repository, hooks, 'worktree', 'add', '--detach', str(tree), sha)
+        except ValueError as exc:
+            if os.name != 'nt' or "'$GIT_DIR' too big" not in str(exc) or not _unregistered_destination(repository, tree):
+                raise
+            from .portable import build_path
+            short_repository = build_path(repository, prefer_junction=True)
+            short_tree = Path(build_path(tree.parent, prefer_junction=True))/tree.name
+            _progress(f'Git 报告内部路径过长，使用已核实的目录别名建立同一工作树 {tree}')
+            _checkout_git(short_repository, hooks, 'worktree', 'add', '--detach', str(short_tree), sha)
     _owned(repository, tree, sha)
     from .git_diff import _relative_worktree_gitdir
     _relative_worktree_gitdir(repository, tree, sha)
     check_frozen(frozen, workspace, verify_objects=False)
     check_external(tree, frozen)
-    if creating:
+    if publish:
         _state(marker, dict(identity, status='READY'), replace=True)
     return dict(repository=str(repository), sha=sha)
 

@@ -46,6 +46,9 @@ $inventory = @(Get-LocalToolInventory)
 $inventory | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $cacheRoot 'local-tools.json') -Encoding UTF8
 $resolved = @{}
 $errors = @()
+try {
+    $resolved['cmake_unicode'] = Get-Download $sources.CMakeUnicodeArchive $sources.CMakeUnicodeUrl $sources.Sha256[$sources.CMakeUnicodeArchive]
+} catch { $errors += "CMake Unicode path support: $_"; Write-Warning $errors[-1] }
 $assets = @(
     @('git',$GitSource,$sources.GitArchive,$sources.GitUrl,'git.exe'),
     @('python',$PythonSource,$sources.PythonArchive,$sources.PythonUrl,'python.exe'),

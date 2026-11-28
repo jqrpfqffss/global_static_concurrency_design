@@ -88,6 +88,17 @@ def compare(left, right, aliases=None):
         if datasets[name]['before']==datasets[name]['after']:
             continue
         first,second=a.get(name),b.get(name)
+        if name == 'unknowns' and isinstance(first, list) and isinstance(second, list):
+            # Classification looks these up by their fields. Preserve duplicates,
+            # list order and both full records in the audit of a pure permutation.
+            original = [checksum(item) for item in first]
+            current = [checksum(item) for item in second]
+            if Counter(original) == Counter(current):
+                for index, (before, after) in enumerate(zip(first, second)):
+                    if before != after:
+                        field_differences.append(dict(dataset=name, path=[index], before=before, after=after,
+                            reason='record order only; full original and current record multisets, including duplicates, are identical'))
+                continue
         identity={'functions':'function_id','translation_units':'source_file','variables':'symbol_id'}.get(name)
         if identity and isinstance(first,list) and isinstance(second,list):
             first,second=indexed(first,identity),indexed(second,identity)

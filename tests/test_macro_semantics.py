@@ -18,7 +18,9 @@ class MacroSemanticsTests(unittest.TestCase):
         cfg=self.project({'a.c':source})
         units, coverage=prepare(self.root,cfg)
         parts=[Extractor(dict(root=str(self.root),unit=unit,config=cfg)).run() for unit in units]
-        for unit,part in zip(units,parts):unit['semantic_macros_digest']=part['semantic_macros_digest']
+        for unit,part in zip(units,parts):
+            self.assertEqual(part['parse_status'], 'PARSED', part.get('diagnostics'))
+            unit.update(parse_status=part['parse_status'], semantic_macros_digest=part['semantic_macros_digest'])
         facts=merge(parts);facts['translation_units']=units
         return summarize(facts,analyze(facts,cfg,dict(translation_units_failed=0,**coverage)))
 

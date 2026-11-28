@@ -191,8 +191,9 @@ future_alias: *advanced
 future_functions: *functions
 review: {enabled: false}
 """
-        editor.fill(shared);button('上一步').click()
+        field('高级完整 YAML').fill(shared);button('上一步').click()
         expect(page.get_by_role('note').filter(has_text='共享列表')).to_be_visible();expect(field('入口ID 1')).to_have_count(0)
+        page.get_by_role('tab',name='纳入与排除',exact=True).click()
         field('排除变量清单目录（每行一个，仍参与调用恢复）').fill('Drivers, HAL')
         button('下一步').click();value=yaml.safe_load(editor.input_value());wanted=yaml.safe_load(shared)
         wanted['analysis']['exclude_dirs']=['Drivers, HAL'];assert value==wanted
