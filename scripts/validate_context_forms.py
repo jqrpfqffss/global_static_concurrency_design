@@ -13,6 +13,7 @@ import sys
 import time
 import traceback
 import urllib.request
+import uuid
 
 TOOL=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(TOOL))
@@ -34,9 +35,11 @@ def main():
         native_windows_dpi='NOT_VERIFIED',engineer_uat='NOT_VERIFIED',native_scan='NOT_EXERCISED')
     before={str(p.relative_to(args.firmware)):(sha256(p),p.stat().st_size,p.stat().st_mtime_ns) for p in args.firmware.rglob('*') if p.is_file()}
     database_before=sha256(args.compile_database)
-    log=(work/'server.log').open('w',encoding='utf-8');session=work/'session.json'
+    data=args.engine.resolve()/'workspace/data-roots'/('context-'+uuid.uuid4().hex[:12])
+    receipt['data_root']=str(data)
+    log=(work/'server.log').open('w',encoding='utf-8');session=data/'work/session.json'
     flags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
-    server=subprocess.Popen([str(args.python),'-B','-X','utf8','-m','ecra.studio','--data-root',str(work/'data'),
+    server=subprocess.Popen([str(args.python),'-B','-X','utf8','-m','ecra.studio','--data-root',str(data),
         '--no-browser','--session-file',str(session)],cwd=args.engine,env=dict(os.environ,PYTHONIOENCODING='utf-8'),
         stdout=log,stderr=subprocess.STDOUT,creationflags=flags)
     browser=context=playwright=None
@@ -59,8 +62,22 @@ def main():
         page.on('pageerror',lambda exc:receipt['page_errors'].append(str(exc)))
         page.on('request',lambda request:receipt['external_requests'].append(request.url) if not request.url.startswith(base) else None)
         page.goto(info['url']);page.get_by_role('link',name='工程配置',exact=True).click()
-        def button(name):return page.get_by_role('button',name=name,exact=True)
-        def field(name):return page.get_by_label(name,exact=True)
+        def button(name):
+            if name in ('下一页入口','上一页入口','添加执行入口') or name.startswith('移除入口 '):
+                tab=page.get_by_role('tab',name='执行入口',exact=True)
+                expect(tab).to_be_visible()
+                if tab.get_attribute('aria-selected')!='true':tab.click()
+            return page.get_by_role('button',name=name,exact=True)
+        def field(name):
+            if name.startswith(('入口','新增入口')):
+                tab=page.get_by_role('tab',name='执行入口',exact=True)
+                if tab.count() and tab.get_attribute('aria-selected')!='true':
+                    tab.click()
+            if name=='高级完整 YAML':
+                expect(page.locator('details.advanced-yaml > summary')).to_be_visible()
+                closed=page.locator('details.advanced-yaml:not([open]) > summary')
+                if closed.count():closed.click()
+            return page.get_by_label(name,exact=True)
         def passed(name):receipt['tests'].append(dict(name=name,status='PASS',related=['U02','H2','H5']))
         def shot(name):
             expect(page.locator('.activity')).to_have_count(0)
@@ -68,11 +85,11 @@ def main():
         def check_save():
             button('检查配置与工具路径').click();expect(button('保存独立配置')).to_be_enabled()
             button('保存独立配置').click();expect(page.get_by_role('status').filter(has_text='配置已保存')).to_be_visible()
-            expect(button('开始此配置扫描')).to_be_disabled() if (args.engine/'ecra/studio/preflight.py').is_file() else expect(button('开始此配置扫描')).to_be_enabled()
+            expect(button('开始此配置扫描')).to_be_enabled()
         field('工程名称').fill('F030 入口配置')
         field('固件目录（绝对路径）').fill(str(args.firmware.resolve()));button('下一步').click()
         field('真实构建方式').select_option('database');field('编译数据库路径').fill(str(args.compile_database.resolve()))
-        expect(field('编译器标准头文件')).to_have_value('default');field('编译器标准头文件').select_option('on')
+        expect(field('编译器标准头文件')).to_have_value('on');field('编译器标准头文件').select_option('default');field('编译器标准头文件').select_option('on')
         button('下一步').click();expect(field('入口ID 1')).to_have_value('main')
         for kind in ['ISR','TASK']:
             field('新增入口类型').select_option(kind);button('添加执行入口').click()
@@ -102,7 +119,7 @@ def main():
 review: {enabled: false, future_review: 3}
 future_alias: *advanced
 """
-        editor.fill(advanced);check_save();profile_path=next((work/'data/projects').glob('*/profiles/*.yaml'))
+        editor.fill(advanced);check_save();profile_path=next((data/'projects').glob('*/profiles/*.yaml'))
         assert profile_path.read_bytes().decode()==advanced
         button('上一步').click();field('入口ID 1').fill('main_entry');field('入口函数 1').fill('main\nmain\nStart, Extra')
         field('入口类型 2').select_option('IRQ');field('入口函数 2').fill('SysTick_Handler\nTimer_Handler')
@@ -112,11 +129,11 @@ future_alias: *advanced
         value=yaml.safe_load(merged);assert value==expected and value['future_alias'] is value['contexts'][0]['future']
         for marker in ['# 用户入口注释','# 主入口注释','# 重复函数保留','# 高级优先级保留',"'^main$'",'"on"']:assert marker in merged
         assert value['contexts'][0]['future']['values'][2].hex()=='-0x0.0p+0'
-        expect(button('开始此配置扫描')).to_be_disabled();expect(button('保存独立配置')).to_be_disabled()
-        backups=list((work/'data/settings/profile-drafts').glob('*.yaml'))
+        expect(button('开始此配置扫描')).to_be_enabled();expect(button('保存独立配置')).to_be_disabled()
+        backups=list((data/'settings/profile-drafts').glob('*.yaml'))
         assert any(p.read_bytes().decode()==advanced for p in backups)
         button('恢复同步前原文').click();expect(editor).to_have_value(advanced)
-        expect(button('保存独立配置')).to_be_disabled();expect(button('开始此配置扫描')).to_be_disabled()
+        expect(button('保存独立配置')).to_be_disabled();expect(button('开始此配置扫描')).to_be_enabled()
         passed('advanced_context_fields_comments_types_aliases_and_complete_restore')
         # Reapply using the restored row identities, then explicitly restore the
         # compiler setting to its absent engine default without changing context.
@@ -152,7 +169,7 @@ future_alias: *advanced
         removed=editor.input_value();wanted=yaml.safe_load(paged);wanted['contexts'].pop(1)
         assert yaml.safe_load(removed)==wanted
         assert '# 主入口注释' in removed and 'future_alias: *advanced' in removed
-        backups=list((work/'data/settings/profile-drafts').glob('*.yaml'))
+        backups=list((data/'settings/profile-drafts').glob('*.yaml'))
         assert any(p.read_bytes().decode()==paged for p in backups)
         check_save();merged=removed
         passed('explicit_row_removal_preserves_other_advanced_rows_and_full_predecessor')
@@ -181,7 +198,7 @@ review: {enabled: false}
         wanted['analysis']['exclude_dirs']=['Drivers, HAL'];assert value==wanted
         assert value['contexts'][0]['functions'] is value['future_functions'];check_save();merged=editor.input_value()
         passed('shared_context_function_editor_disabled_without_losing_other_form_edits')
-        backups=list((work/'data/settings/profile-drafts').glob('*.yaml'))
+        backups=list((data/'settings/profile-drafts').glob('*.yaml'))
         assert before=={str(p.relative_to(args.firmware)):(sha256(p),p.stat().st_size,p.stat().st_mtime_ns) for p in args.firmware.rglob('*') if p.is_file()}
         assert sha256(args.compile_database)==database_before
         receipt.update(firmware_files_unchanged=len(before),compile_database_unchanged=True,backup_files=len(backups),

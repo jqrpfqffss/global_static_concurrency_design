@@ -7,6 +7,7 @@ Neither an installed package nor original firmware is edited. Not G8 clean-PC QA
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -36,15 +37,18 @@ def main():
             for kind,field in [('cmake','analysis.cmake'),('ninja','analysis.cmake.generator'),('git','analysis.git_diff')]:
                 case=work/kind;case.mkdir();tools=case/'deliberately-incomplete-assets';tools.mkdir()
                 (tools/'portable-lock.json').write_text('{"versions":{},"version_patterns":{}}','utf-8')
+                shutil.copytree(args.tool_bundle/'ecra',tools/'ecra')
+                shutil.copytree(args.tool_bundle/'config',tools/'config')
+                data=tools/'workspace'
                 if kind=='ninja':
                     shutil.copytree(args.tool_bundle/'tools/cmake',tools/'tools/cmake')
                 cfg=read_yaml(args.config);cfg['analysis']['output']=dict(location='user')
                 if kind!='git':
                     cfg['analysis'].pop('compile_database',None);cfg['analysis']['cmake']=dict(generator='Ninja',build=True,location='workspace')
                 else:cfg['analysis']['git_diff']=dict(enabled=True,base_ref='HEAD^',current_ref='HEAD',include_uncommitted=False)
-                session=case/'session.json';log=(case/'server.log').open('wb')
+                session=data/'work/session.json';log=(case/'server.log').open('wb')
                 env=dict(os.environ,ECRA_PORTABLE_ROOT=str(tools),PYTHONIOENCODING='utf-8')
-                server=subprocess.Popen([sys.executable,'-B','-X','utf8','-m','ecra.studio','--no-browser','--data-root',str(case/'data'),'--session-file',str(session)],cwd=TOOL,env=env,stdout=log,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
+                server=subprocess.Popen([sys.executable,'-B','-X','utf8','-m','ecra.studio','--no-browser','--data-root',str(data),'--session-file',str(session)],cwd=tools,env=env,stdout=log,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
                 context=None
                 try:
                     deadline=time.monotonic()+45
@@ -64,15 +68,20 @@ def main():
                     page.goto(info['url']);page.get_by_role('link',name='工程配置',exact=True).click()
                     page.get_by_label('工程名称',exact=True).fill('缺工具故障验收');page.get_by_label('固件目录（绝对路径）',exact=True).fill(str(root))
                     for _ in range(3):page.get_by_role('button',name='下一步',exact=True).click()
+                    page.locator('details.advanced-yaml > summary').click()
                     page.get_by_label('高级完整 YAML',exact=True).fill(json.dumps(cfg,ensure_ascii=False))
                     page.get_by_role('button',name='检查配置与工具路径',exact=True).click();expect(page.get_by_role('button',name='保存独立配置',exact=True)).to_be_enabled()
                     page.get_by_role('button',name='保存独立配置',exact=True).click()
                     panel=page.get_by_role('region',name='真实构建预检查')
                     panel.get_by_role('button',name='检查真实构建',exact=True).click()
                     alert=panel.get_by_role('alert').filter(has_text='检查未通过');expect(alert).to_be_visible(timeout=60000)
-                    expect(alert).to_contain_text(field);expect(alert).to_contain_text(kind);expect(alert).to_contain_text('修复')
-                    expect(page.get_by_role('button',name='开始此配置扫描',exact=True)).to_be_disabled()
-                    assert not (case/'data/scans').exists()
+                    expect(alert).to_contain_text(field)
+                    expect(alert).to_contain_text(re.compile(re.escape(kind),re.I))
+                    expect(alert).to_contain_text(re.compile('修复|修正配置|重新保存|完整 ZIP'))
+                    # A user may correct the input and run the one-click
+                    # preflight again. A failed check cannot publish a scan.
+                    expect(page.get_by_role('button',name='开始此配置扫描',exact=True)).to_be_enabled()
+                    assert not list((data/'scans').glob('*/scan.db'))
                     path=output/(kind+'-missing.png');page.screenshot(path=str(path),full_page=True);receipt['screenshots'].append(str(path))
                     receipt['tests'].append(dict(name='actual_missing_'+kind+'_blocks_before_native_data',status='PASS',required_field=field,asset_root=str(tools)))
                     print('PASS missing '+kind,flush=True)

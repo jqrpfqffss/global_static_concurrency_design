@@ -71,6 +71,21 @@ class CompactAliasOrderTests(unittest.TestCase):
         self.assertEqual((binary.parent/'../libexec/cc1.exe').resolve(),sibling)
         self.assertEqual(binary.resolve(),compiler)
 
+    def test_unicode_alias_parent_without_short_names_keeps_driver_siblings(self):
+        tree=self.home/'整套 工具'/'tools'
+        driver=tree/'arm-gcc/bin/arm-none-eabi-gcc.exe'
+        helper=tree/'arm-gcc/lib/gcc/arm-none-eabi/10.3.1/cc1.exe'
+        for file in (driver,helper):
+            file.parent.mkdir(parents=True,exist_ok=True)
+            file.write_bytes(file.name.encode())
+        with patch('ecra.portable.alias_root',return_value=self.home/'中文 别名'), \
+                patch('ecra.portable._short_path',side_effect=str):
+            full=Path(build_path(tree))
+            from_driver=Path(build_path(driver))
+            self.assertEqual(from_driver,full/driver.relative_to(tree))
+            self.assertEqual((from_driver.parent/'../lib/gcc/arm-none-eabi/10.3.1/cc1.exe').resolve(),helper)
+            self.assertEqual(from_driver.resolve(),driver)
+
     def test_real_cmake_cache_and_compile_database_survive_registry_order_change(self):
         source=self.home/'source';source.mkdir()
         self.child.rmdir()  # Actual first managed configure receives a missing build directory.

@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 import subprocess
 import sys
@@ -47,7 +48,11 @@ def main():
     for name in ['PYTHONPATH','PYTHONHOME','ECRA_DATA_ROOT','ECRA_PORTABLE_ROOT','ECRA_CONFIG_HOME','ECRA_PATH_ALIAS_ROOT']:env.pop(name,None)
     files=[p for p in (bundle/'ecra').rglob('*') if p.is_file()]+[bundle/'ECRA.cmd',bundle/'run_ecra.py',bundle/'runtime/python.exe']
     before={p.relative_to(bundle).as_posix():(sha(p),p.stat().st_mtime_ns) for p in files}
-    command=[str(windows/'System32/cmd.exe'),'/d','/c',str(bundle/'ECRA.cmd'),'--no-browser','--session-file',str(session)]
+    from ecra.opencode_command import WindowsCommand
+    prefix=[str(windows/'System32/cmd.exe'),'/d','/s','/c']
+    tail=[str(bundle/'ECRA.cmd'),'--no-browser','--session-file',str(session)]
+    command=WindowsCommand(prefix+tail)
+    command.windows_command_line=subprocess.list2cmdline(prefix)+' "'+subprocess.list2cmdline(tail)+'"'
     receipt=dict(passed=False,scope=__doc__,command=command,cwd=str(current),restricted_path=env['PATH'],
                  tests=[],page_errors=[],external_requests=[],browser_downloads=[],physical_clean_offline_machine='NOT_VERIFIED',
                  literal_desktop_double_click='NOT_EXERCISED',native_windows_dpi='NOT_VERIFIED')

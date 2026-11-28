@@ -81,11 +81,11 @@ def alias_root():
 
 
 def build_path(value, *, prefer_junction=False):
-    """Same files under an ASCII spelling for Make 4.4.1's ANSI subprocess API.
+    """Resolve a build spelling without moving the files used by Make or GCC.
 
     Prefer native 8.3 names. On volumes without them, keep a deterministic
-    junction in a bounded user-owned ASCII directory so CMakeCache/compile_commands
-    paths remain valid on later commands. Existing unrelated paths are refused.
+    junction under the tool's workspace so CMakeCache/compile_commands paths
+    remain valid on later commands. Existing unrelated paths are refused.
     """
     path = Path(value).absolute()
     # CMake's TryCompile/object suffixes can add >100 characters. Waiting
@@ -100,7 +100,10 @@ def build_path(value, *, prefer_junction=False):
         # on which directories happened to be registered earlier in this run.
         if compact and root != path:
             continue
-        if (path.is_relative_to(root) and str(alias/path.relative_to(root)).isascii()
+        # On volumes without 8.3 names the alias root may itself be Unicode.
+        # An ASCII suffix adds no further encoding constraint. Reuse the
+        # whole tool tree, so driver-relative ../lib and ../libexec survive.
+        if (path.is_relative_to(root) and str(path.relative_to(root)).isascii()
                 and (not compact or _is_junction(alias))):
             if resolved_path(alias) != root:
                 raise ValueError(f'路径别名未指向原目录: {alias} -> {root}')

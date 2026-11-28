@@ -24,7 +24,11 @@ def main():
     parser.add_argument('--model', required=True)
     parser.add_argument('--count', type=int, default=5)
     parser.add_argument('--database', type=Path)
+    parser.add_argument('--project-note', type=Path, help='Optional project background for this isolated test installation')
     parser.add_argument('--pause', action='store_true')
+    parser.add_argument('--failed-only', action='store_true', help='Retry only archived technical failures')
+    parser.add_argument('--expect-technical-failure', action='store_true',
+                        help='Verify a deliberately unreachable test model produced a technical failure')
     args = parser.parse_args()
     sys.path.insert(0, str(args.engine))
     import yaml
@@ -37,9 +41,14 @@ def main():
     evidence.mkdir(parents=True, exist_ok=True)
     cfg = yaml.safe_load(args.config.read_text('utf-8-sig'))
     rows = runtime(out)['reviews']
-    selected = [r['finding_id'] for r in rows if r['state'] == 'PENDING'][:args.count]
+    eligible = 'TECH_FAILED' if args.failed_only else 'PENDING'
+    selected = [r['finding_id'] for r in rows if r['state'] == eligible][:args.count]
     if not selected:
-        raise ValueError('No pending real candidates; this driver never silently re-reviews DONE items')
+        raise ValueError(f'No real candidates in state {eligible}')
+    def untouched(reviews):
+        return {r['finding_id']: (r['state'], r.get('execution'), r.get('attempts'))
+                for r in reviews if r['finding_id'] not in selected}
+    other_before = untouched(rows)
     binding = EvidenceProvider(out/'scan.db').metadata()
     sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     result = dict(level='REAL_CLI_REAL_MODEL', required_enterprise_acceptance=False, passed=False,
@@ -106,22 +115,72 @@ def main():
             log = None
     def profile_save():
         nonlocal profile
+        if profile is None:
+            profile = next((item for item in api('/profiles')['items']
+                            if (item['id'], item['project_id']) == (binding['profile_id'], binding['project_id'])), None)
         payload = dict(id=profile['id'] if profile else binding['profile_id'], yaml=yaml.safe_dump(cfg, allow_unicode=True))
         if profile:
             payload['revision'] = profile['revision']
         profile = api('/profiles', payload)
     def task_start():
-        task = api('/tasks', dict(project_id=profile['project_id'], profile_id=profile['id'],
-            revision=profile['revision'], mode='review-resume', scan_id=args.scan))
-        result['stages'].append(dict(task_id=task['id'], workers=cfg['review']['workers'], cleanup=cfg['review']['session_cleanup']['enabled']))
+        mode = 'review-failed' if args.failed_only and not result['stages'] else 'review-resume'
+        from playwright.sync_api import sync_playwright, expect
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel='chrome')
+            page = browser.new_page(viewport={'width':1440,'height':960})
+            page.goto(info['url'])
+            page.get_by_role('link',name='历史与对比',exact=True).click()
+            page.get_by_label('归档 '+args.scan,exact=True).get_by_role('button',name='打开结果',exact=True).click()
+            page.get_by_role('link',name='OpenCode 复核',exact=True).click()
+            if args.project_note and not result['stages']:
+                note=args.project_note.read_text('utf-8-sig')
+                page.get_by_role('button',name='案例库与工程背景',exact=True).click()
+                dlg=page.locator('dialog[open]')
+                dlg.get_by_role('tab',name='工程背景（可留空）',exact=True).click()
+                editor=dlg.get_by_label('工程背景正文',exact=True)
+                expect(editor).to_be_visible()
+                if editor.input_value()!=note:
+                    editor.fill(note)
+                    with page.expect_response(lambda res: res.url==base+'/api/review-materials' and res.request.method=='POST') as saved:
+                        dlg.locator('button.primary').click()
+                    if not saved.value.ok: raise ValueError('Could not save project background')
+                result['project_note_sha256']=sha(args.project_note)
+                page.screenshot(path=str(evidence/'project-context.png'))
+                dlg.get_by_role('button',name='关闭窗口',exact=True).click()
+            page.get_by_text('复核配置与执行说明',exact=True).click()
+            page.get_by_label('OpenCode复核配置',exact=True).select_option(profile['id'])
+            label = '仅重试技术失败' if mode=='review-failed' else '继续复核剩余项'
+            button = page.get_by_role('button',name=label,exact=True)
+            expect(button).to_be_enabled(timeout=30000)
+            page.screenshot(path=str(evidence/('before-'+mode+'.png')))
+            started = time.monotonic()
+            with page.expect_response(lambda response: response.url==base+'/api/tasks'
+                                      and response.request.method=='POST') as sent:
+                button.click()
+            response = sent.value
+            task = response.json()
+            if not response.ok or 'id' not in task:
+                raise ValueError(str(task))
+            elapsed = time.monotonic()-started
+            page.screenshot(path=str(evidence/('started-'+mode+'.png')))
+            browser.close()
+        result['stages'].append(dict(task_id=task['id'], mode=mode, ingress='Studio button',feedback_seconds=elapsed,
+                                     workers=cfg['review']['workers'], cleanup=cfg['review']['session_cleanup']['enabled']))
         save()
         return task
     def monitor(task, pause=False):
-        deadline = time.monotonic()+1800
+        monitor_start=time.monotonic()
+        deadline = monitor_start+1800
         requested = False
         while True:
             page = api('/scans/'+args.scan+'/ai')
             current = runtime(out)['reviews']
+            active = [r['finding_id'] for r in current if r['finding_id'] in selected and r['state']=='RUNNING']
+            stage = result['stages'][-1]
+            if len(active)>len(stage.get('concurrent_finding_ids',[])):
+                stage['concurrent_finding_ids']=active
+                stage.setdefault('first_observed_dispatch_seconds',time.monotonic()-monitor_start)
+                save()
             done = [r for r in current if r['finding_id'] in selected and r['state']=='DONE']
             if pause and done and len(done)<len(selected) and not requested:
                 api('/tasks/'+task['id']+'/stop', {})
@@ -134,7 +193,7 @@ def main():
                 save()
                 if pause and not requested:
                     raise RuntimeError('Task ended before a partial archive could be paused: '+str(task.get('error')))
-                if task['state']=='FAILED':
+                if task['state']=='FAILED' and not args.expect_technical_failure:
                     raise RuntimeError('Production task failed: '+str(task.get('error')))
                 return
             if time.monotonic()>deadline:
@@ -180,13 +239,20 @@ def main():
             page = browser.new_page(viewport=dict(width=1440,height=1000))
             page.goto(info['url'])
             page.get_by_role('link',name='历史与对比',exact=True).click()
-            page.get_by_label('归档 '+args.scan,exact=True).get_by_role('button',name='打开结果',exact=True).click()
+            archive = page.get_by_label('归档 '+args.scan,exact=True)
+            archive.get_by_role('button',name='打开结果',exact=True).click()
             page.get_by_role('link',name='OpenCode 复核',exact=True).click()
             page.get_by_text('复核配置与执行说明',exact=True).click()
             page.screenshot(path=str(evidence/'studio-archive.png'),full_page=True)
             (evidence/'studio-text.txt').write_text(page.locator('body').inner_text(),encoding='utf-8')
             browser.close()
-        result['passed'] = len(chosen)==len(selected) and result['archived']==len(selected)
+        assert untouched(current)==other_before, 'Unselected review state or receipt changed'
+        result['unchanged_other_findings']=list(other_before)
+        if args.expect_technical_failure:
+            result['passed'] = (len(chosen)==len(selected) and all(
+                r['state']=='TECH_FAILED' and r.get('error') for r in chosen))
+        else:
+            result['passed'] = len(chosen)==len(selected) and result['archived']==len(selected)
         save()
         return 0 if result['passed'] else 1
     except BaseException as exc:
@@ -198,8 +264,9 @@ def main():
     finally:
         if server:
             try:
+                owned = {stage['task_id'] for stage in result['stages']}
                 for task in api('/tasks')['items']:
-                    if task['state'] in {'RUNNING','STARTING','STOPPING'}:
+                    if task['id'] in owned and task['state'] in {'RUNNING','STARTING','STOPPING'}:
                         api('/tasks/'+task['id']+'/stop', {})
             except Exception:
                 pass
