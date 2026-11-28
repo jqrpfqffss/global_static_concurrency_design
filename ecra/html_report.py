@@ -265,7 +265,8 @@ def fields(value):
         if key == 'stage':
             return {'ANALYZE': '源码复核', 'FORMAT_FIX': '格式修正', 'LANGUAGE_FIX': '中文表达修正',
                     'SUMMARY_FIX': '一句话结论修正',
-                    'NVIC_FACT_CHALLENGE': 'NVIC 事实核实', 'STALE_WRITEBACK_CHALLENGE': '旧值写回安全核实'}.get(item, item)
+                    'NVIC_FACT_CHALLENGE': 'NVIC 事实核实', 'STALE_WRITEBACK_CHALLENGE': '旧值写回安全核实',
+                    'RMW_FACT_CHALLENGE': '读改写源码核实'}.get(item, item)
         if key == 'state':
             return to_display_text(item)
         if key == 'model' and item == 'OpenCode configured default':

@@ -114,7 +114,7 @@ class ReceiptReader(RowReader):
                 key=self.value()
                 if not isinstance(key,str):raise ValueError('Packet对象键无效')
                 self.take(':')
-                if key in {'concurrency_hints','nvic_priorities'}:result[key]=self.value()
+                if key in {'concurrency_hints','nvic_priorities','unprotected_rmw_pair'}:result[key]=self.value()
                 elif identifiers and key=='variable':
                     result[key]=self.object_fields({'name','qualified_name','canonical_path'}) if self.peek()=='{' else self.value()
                 elif identifiers and key=='functions':

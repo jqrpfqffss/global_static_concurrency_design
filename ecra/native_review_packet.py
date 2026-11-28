@@ -27,7 +27,9 @@ class _Pairs:
                 participant=reader.child(node,key)
                 if participant is None:value[key]=None
                 elif self.conn.execute('SELECT kind FROM nodes WHERE id=?',(participant,)).fetchone()[0]=='object':
-                    value[key]=dict(context_id=reader.field(participant,'context_id'))
+                    value[key]={field:reader.value(child) for field,child in self.conn.execute(
+                        "SELECT key,child FROM edges WHERE parent=? AND key IN ('context_id','access_id')",
+                        (participant,))}
                 else:
                     value[key]=reader.value(participant)
                     if value[key]:raise ValueError('Packet冲突参与者不是对象')

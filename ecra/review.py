@@ -17,7 +17,7 @@ from .review_hash import digest
 from .case_library import case_library_section
 from .review_contract import (CONTRACT_PROMPT, STATUSES, validate_minimal_answer,
     StaleWritebackSafetyError, stale_writeback_hints, validate_stale_writeback_safety,
-    NVICFactConflictError, validate_nvic_missing_facts)
+    NVICFactConflictError, validate_nvic_missing_facts, RMWFactConflictError, direct_rmw_sites, direct_rmw_pair)
 from .review_context import review_context_section
 from .review_language import (language_issues, validate_language, validate_correction,
                               correction_prompt, technical_identifiers)
@@ -153,7 +153,8 @@ def parse_answer(raw, finding_id, root, require_quotes=False, packet=None, expec
             and 'DYNAMIC_PREDEFINED_INPUT' in packet.get('finding', {}).get('screening_blockers', ())):
         raise ValueError('构建时间输入仍有相关覆盖缺口，请使用 NEED_MORE_CONTEXT 或保留有证据的风险')
     validate_stale_writeback_safety(value, packet, root)
-    return validate_minimal_answer(value, finding_id, root, require_quotes=require_quotes)
+    return validate_minimal_answer(value, finding_id, root, require_quotes=require_quotes,
+                                   rmw_pair=(packet or {}).get('unprotected_rmw_pair'))
 
 
 def parse_answer_object(raw, finding_id):
@@ -377,7 +378,11 @@ def build_variable_review_packet(root, facts, finding, *, facts_path, shared_pat
              if c.get('caller_function_id') in related or c.get('callee_function_id') in related]
     # Keep every distinct static assessment once per context combination.
     hints = {}
+    rmw_sites = direct_rmw_sites(variable, packed_accesses) if 'GS-RMW-INTERLEAVE' in (finding.get('rules') or ()) else {}
+    rmw_pair = None
     for pair in finding.get('conflict_pairs', variable.get('conflict_pairs', [])):
+        if rmw_sites and rmw_pair is None:
+            rmw_pair = direct_rmw_pair(pair, rmw_sites, variable)
         left = (pair.get('participant_a') or {}).get('context_id')
         right = (pair.get('participant_b') or {}).get('context_id')
         key = (left, right)
@@ -412,7 +417,7 @@ def build_variable_review_packet(root, facts, finding, *, facts_path, shared_pat
     for event in priority_events + protection_events + unknowns:
         if isinstance(event, dict) and event.get('file'):
             files.add(event['file'])
-    return dict(finding_id=finding['finding_id'], access_count=len(packed_accesses),
+    packet = dict(finding_id=finding['finding_id'], access_count=len(packed_accesses),
         git_diff_impact=variable.get('impact'),
         call_path_set_count=len(paths), variable=variable_info or None,
         static_classification=finding.get('static_classification', variable.get('static_classification', 'UNKNOWN')),
@@ -443,6 +448,9 @@ def build_variable_review_packet(root, facts, finding, *, facts_path, shared_pat
         static_report_path=str(report_path), project_evidence_path=str(shared_path),
         static_conflict_count=len(finding.get('conflict_pairs', [])),
         source_context_note='不附带完整函数正文。按源码路径/行区间读取；所有访问和已恢复路径均保留。')
+    if rmw_pair:
+        packet['unprotected_rmw_pair'] = rmw_pair
+    return packet
 
 
 def format_fix_prompt(raw_answer, error, finding_id):
@@ -860,6 +868,10 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
             result['summary_validation'] = dict(settings=summary_config, variable_name=variable_name,
                 scope='确定性质量检查及明确结论矛盾检查，不是完整语义证明', state='PENDING')
             prompt = REVIEW_PROMPT + review_context_section(review_context_path) + library_prompt + CONTRACT_PROMPT + navigation
+            if packet.get('unprotected_rmw_pair'):
+                prompt += ('\n请逐行核对 unprotected_rmw_pair 中实际两个更新点、被更新变量和执行上下文。'
+                           '普通整数的自增/自减是读改写。若判断安全，请引用能够排除该交错或证明允许丢失更新的实际依据。'
+                           '案例或同一变量的两处自增本身都不能证明它是单生产者。\n')
             prompt += ('\n大型事实可能采用无损共享存储：JSON 根含 _ecra_shared_json=1 时，'
                 'reference_key 指定引用字段，pool 按子节点在前排列，value 是完整逻辑对象；'
                 '先还原池引用，再读取变量、访问和调用边。SQLite 的 ecra_shared_json_metadata/'
@@ -1178,6 +1190,16 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                     break
                 except (ReviewExecutionError, SummaryValidationError):
                     raise
+                except RMWFactConflictError as exc:
+                    format_status = None
+                    if result.get('rmw_fact_challenge_count'):
+                        raise
+                    result['rmw_fact_challenge_count'] = 1
+                    raw_answer, raw = invoke(REVIEW_PROMPT + CONTRACT_PROMPT +
+                        '\n请重新读取以下变量的定义和两处更新，检查被引用行、执行上下文以及能否排除交错。'
+                        '请按实际源码独立给出结论。\n' + str(exc) + '\n' +
+                        json.dumps(packet['unprotected_rmw_pair'], ensure_ascii=False) +
+                        '\n原始答复：' + raw_answer, 'RMW_FACT_CHALLENGE')
                 except NVICFactConflictError as exc:
                     format_status = None
                     if result['nvic_fact_challenge_count']:

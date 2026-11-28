@@ -42,6 +42,78 @@ class NVICFactConflictError(ValueError):
     """A generic missing-priority claim contradicts recovered source facts."""
 
 
+class RMWFactConflictError(ValueError):
+    """A source citation or safety claim contradicts a specific non-atomic update pair."""
+
+
+_UPDATE = re.compile(r'\s*(?:(?:\+\+|--)\s*(?P<before>[A-Za-z_]\w*)|(?P<after>[A-Za-z_]\w*)\s*(?:\+\+|--))\s*;\s*')
+_INTEGER_TYPES = frozenset('const volatile signed unsigned char short int long'.split())
+
+
+def direct_rmw_sites(variable, accesses):
+    """Index exact, unmasked scalar increments by both access and physical context."""
+    if (variable.get('is_atomic') is not False or variable.get('is_array') is not False
+            or variable.get('protection_status') != 'NOT_FOUND' or variable.get('known_safe_annotations')
+            or not variable.get('definition_file') or not variable.get('definition_line')
+            or not variable.get('type') or set(variable['type'].split()) - _INTEGER_TYPES):
+        return {}
+    sites = {}
+    for access in accesses:
+        if (access.get('access_kind') != 'RMW' or access.get('parse_confidence') != 'exact'
+                or access.get('symbol_id') != variable.get('symbol_id') or access.get('access_path')):
+            continue
+        update = _UPDATE.fullmatch(access.get('source_text') or '')
+        if not update or (update['before'] or update['after']) != variable.get('name'):
+            continue
+        for state in access.get('mask_states', []):
+            if (state.get('complete') is True and state.get('reachable') is True
+                    and state.get('irq_state') == 'ENABLED' and state.get('basepri') == state.get('faultmask') == 0):
+                sites[access['access_id'], state['context_id']] = dict(file=access['file'], line=access['line'],
+                    access_id=access['access_id'], context=state['context_id'])
+    return sites
+
+
+def direct_rmw_pair(pair, sites, variable):
+    relation = pair.get('relation') or {}
+    if (pair.get('mhp') != 'YES' or not pair.get('has_write_conflict') or not pair.get('may_concurrent')
+            or relation.get('relation') != 'CAN_PREEMPT'):
+        return None
+    participants = [pair.get(k) or {} for k in ('participant_a','participant_b')]
+    found = [sites.get((p.get('access_id'), p.get('context_id'))) for p in participants]
+    if not all(found) or found[0]['context'] == found[1]['context'] or found[0]['access_id'] == found[1]['access_id']:
+        return None
+    return dict(name=variable['name'], definition=dict(file=variable['definition_file'],line=variable['definition_line']),
+                sites=found, relation=relation)
+
+
+def validate_rmw_citations(answer, pair, root, lines):
+    if not pair:
+        return
+    name = pair['name']
+    named_update = re.compile(r'(?:(?:\+\+|--)\s*' + re.escape(name) + r'\b|\b' + re.escape(name) + r'\s*(?:\+\+|--))')
+    definition = pair['definition']
+    definition_site = ((root / definition['file']).resolve(), definition['line'])
+    conflict_sites = {((root / a['file']).resolve(), a['line']) for a in pair['sites']}
+    independent = False
+    for item, (source, number, text) in zip(answer['evidence'], lines):
+        update = _UPDATE.fullmatch(text)
+        operand = (update['before'] or update['after']) if update else None
+        claim = item.get('claim','')
+        if (operand and operand != name and isinstance(claim,str) and named_update.search(claim)
+                and not re.search(r'\b' + re.escape(operand) + r'\b', claim)):
+            raise RMWFactConflictError(f"{item['file']}:{number} 实际更新 {operand}，答复却在该行引用 {name} 的自增或自减。")
+        if (source, number) in conflict_sites and operand == name:
+            continue
+        if (source, number) == definition_site and re.fullmatch(r'[\w\s]+\b'+re.escape(name)+r'\s*;',text.strip()):
+            continue
+        if text.strip() not in ('','{','}','};'):
+            independent = True
+    if not independent and answer['status'] in {'REVIEWED_SAFE','FALSE_POSITIVE'}:
+        sites = '、'.join(f"{a['file']}:{a['line']} ({a['context']})" for a in pair['sites'])
+        raise RMWFactConflictError(f'{sites} 是同一非原子变量 {name} 在可抢占上下文的两个读改写。'
+            '仅引用声明或未保护的更新不能排除丢失更新。安全结论需要能排除该交错或支持实际使用约定的源码依据。')
+
+
 def validate_nvic_missing_facts(answer, packet):
     rows = [r for r in (packet or {}).get('nvic_priorities', [])
             if r.get('source_configurations') and r.get('configured_preemption') is not None]
@@ -98,7 +170,7 @@ def validate_stale_writeback_safety(answer, packet, root):
         raise StaleWritebackSafetyError('stale_writeback_assessment证据无效: ' + str(exc)) from exc
 
 
-def validate_minimal_answer(answer, finding_id, root, *, require_quotes=False):
+def validate_minimal_answer(answer, finding_id, root, *, require_quotes=False, rmw_pair=None):
     """No prose length, story structure or per-pair reasoning gates.
 
     Optional quote checking is only for historical receipts; new responses
@@ -113,8 +185,9 @@ def validate_minimal_answer(answer, finding_id, root, *, require_quotes=False):
     if not isinstance(answer.get('reason'), str) or not answer['reason'].strip():
         raise ValueError('reason 必须是非空字符串')
     evidence = answer.get('evidence')
-    validate_source_evidence(evidence, root,
+    lines = validate_source_evidence(evidence, root,
         required=answer['status'] in {'CONFIRMED', 'REVIEWED_SAFE', 'FALSE_POSITIVE'}, require_quotes=require_quotes)
+    validate_rmw_citations(answer, rmw_pair, Path(root), lines)
     if answer['status'] in {'LIKELY', 'NEED_MORE_CONTEXT'}:
         missing = answer.get('missing_context')
         if (not isinstance(missing, list) or not missing
@@ -131,6 +204,7 @@ def validate_source_evidence(evidence, root, *, required=False, require_quotes=F
         raise ValueError('确认风险/安全/误报结论至少需要一处有效源码 evidence')
     root = Path(root).resolve()
     sources = {}
+    cited = []
     for item in evidence:
         if (not isinstance(item, dict) or not isinstance(item.get('file'), str)
                 or not item['file'].strip() or type(item.get('line')) is not int or item['line'] < 1):
@@ -146,9 +220,11 @@ def validate_source_evidence(evidence, root, *, required=False, require_quotes=F
         lines = sources[source]
         if item['line'] > len(lines):
             raise ValueError(f'证据行号越界: {item["file"]}:{item["line"]}')
+        cited.append((source, item['line'], lines[item['line'] - 1]))
         if require_quotes:
             quote = item.get('quote')
             if not isinstance(quote, str) or not quote.strip():
                 raise ValueError('历史证据缺少 quote 原文')
             if quote.strip() not in lines[item['line'] - 1]:
                 raise ValueError(f'证据引用原文与源码不符: {item["file"]}:{item["line"]}')
+    return cited

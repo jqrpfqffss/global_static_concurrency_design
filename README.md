@@ -177,7 +177,7 @@ OpenCode 页面顶部直接显示总体结论：有问题、当前覆盖范围�
 
 `review.workers` 为 1–8（默认 1），控制同时复核的变量数。任何一项结束，空闲会话立即处理下一项，无需等待其他复核结束；三个复核入口均自动处理完全部目标。Packet 保留全部访问、完整调用链、上下文、保护、初始化、别名与未知事实，重复调用链只做无损去重；不再默认附带 1600 行函数正文。OpenCode 按声明、访问点、调用链、入口、保护和 unknowns 导航读取必要源码，避免无关全仓扫描。
 
-`review.session_cleanup.enabled` 默认 `false`。设为 `true` 后，ECRA 在每个变量的结果和原件成功归档后，仅删除本次复核可证明归属的 OpenCode 会话。原始输出、证据、人工确认和 Studio 历史均保留。当前清理接口仅支持已验证的原生 OpenCode 1.18.35；清理失败时可用 `review-resume` 补偿，不重新复核已通过校验的结果。详见[会话清理与恢复](docs/opencode-session-cleanup.md)。
+`review.session_cleanup.enabled` 默认 `false`。设为 `true` 后，ECRA 在变量结果和原件成功归档后，按实际调用的会话身份和数据库归属清理。维护能力通过实际接口核对。原始输出、证据、人工确认和 Studio 历史均保留。清理失败时可用 `review-resume` 对原归档补偿，技术失败的会话保留供诊断。详见[会话清理与恢复](docs/opencode-session-cleanup.md)。
 
 只执行一次正常语义复核。输出结构异常时最多两次 `FORMAT_FIX`，只发送原始分析文字、具体错误、简单格式和 finding_id；格式会话无工具权限，不发送 Packet、不重读源码。旧的 `audit_verdicts` 设置不再参与流程，可从项目配置删除。
 
