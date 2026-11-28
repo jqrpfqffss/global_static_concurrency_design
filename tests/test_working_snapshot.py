@@ -154,7 +154,7 @@ const char *stamp=__TIMESTAMP__;
         self.assertEqual(relocated,original,'compiler macro bytes, not only Clang classifications, must match')
         self.assertNotEqual(preprocess(new),original,'the fixture must actually exercise the directory mapping')
 
-    def test_original_dynamic_macro_rejection_remains_on_the_capture(self):
+    def test_timestamp_consumer_and_variable_survive_the_working_capture(self):
         import os
         from ecra.compilation import normalize
         from ecra.config import load_config
@@ -164,11 +164,17 @@ const char *stamp=__TIMESTAMP__;
         config=self.base/'semantics.json';config.write_text(json.dumps(dict(version=1,
             project=dict(root=str(self.repo)),analysis=self.analysis,review=dict(enabled=False))),encoding='utf-8')
         cfg,_=load_config(self.repo,config);captured=snapshot.capture(self.repo,cfg)
+        results = []
         for root in (self.repo,Path(captured['source_root'])):
             unit=normalize(dict(directory=str(root),file='main.c',arguments=['arm-none-eabi-gcc','-c','main.c']),root,cfg['analysis'])
             unit['tu_id']='TU-00001'
-            with self.assertRaisesRegex(ValueError,'动态预定义宏用于运行逻辑或存储布局'):
-                Extractor(dict(root=str(root),unit=unit,config=cfg)).run()
+            part = Extractor(dict(root=str(root),unit=unit,config=cfg)).run()
+            self.assertEqual(part['parse_status'], 'PARSED')
+            self.assertTrue(any(v['name']=='mutable_clock' for v in part['variables']))
+            sites = [(s['file'],s['line'],s['builtins'],s['scope']) for s in part['dynamic_predefined_inputs']]
+            self.assertTrue(any('__TIMESTAMP__' in site[2] for site in sites))
+            results.append(sites)
+        self.assertEqual(results[0],results[1])
 
     def test_new_ignored_input_after_capture_invalidates_original_reverification(self):
         (self.repo/'generated').mkdir()

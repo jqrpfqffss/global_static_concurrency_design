@@ -125,14 +125,23 @@ class WorkspaceTests(unittest.TestCase):
         (self.root/'generated.h.in').write_text('#define VALUE 2')
         (self.root/'新 文件.h').write_text('#define NEW 1')
         cfg, _ = load_config(self.root, self.config)
-        snapshot = pin(self.root, cfg)
-        self.assertEqual({row['new_path'] for row in snapshot['files']},
-            {'Board/a.c', 'Board/generated.h.in', 'Board/新 文件.h'})
-        out, report, _ = self.scan()
-        self.assertNotIn('current_source_root', report['git_diff']['pin'])
+        with self.assertRaisesRegex(ValueError,'关闭 Diff 使用原全量未提交扫描'):
+            pin(self.root, cfg)
+        self.cfg['analysis']['git_diff']['enabled'] = False
+        self.save()
+        cfg,_ = load_config(self.root, self.config)
+        from ecra import working_snapshot
+        self.ws().initialize().bind(cfg['analysis'])
+        receipt = working_snapshot.capture(self.root, cfg)
+        captured = Path(receipt['source_root'])
+        for name in ('a.c','generated.h.in','新 文件.h'):
+            self.assertEqual((captured/name).read_bytes(), (self.root/name).read_bytes())
+        working_snapshot.validate(receipt,self.root,cfg)
+        out, _, _ = self.scan('full')
+        self.assertTrue(any(v['name']=='g' for v in read_json(out/'facts.json')['variables']))
         (self.root/'新 文件.h').write_text('#define NEW 2')
-        with self.assertRaisesRegex(ValueError, '快照已变化'):
-            assert_pin(self.root, cfg, snapshot)
+        with self.assertRaisesRegex(ValueError, '原工作.*变化'):
+            working_snapshot.validate(receipt,self.root,cfg)
 
     def test_T05_T15_T16_T30_migration_bytes_and_interruption(self):
         old = self.legacy()

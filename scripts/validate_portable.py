@@ -88,7 +88,7 @@ def verify_pe_dependencies(bundle):
     windows_dlls = set(('kernel32 kernelbase ntdll user32 advapi32 shell32 ole32 oleaut32 ws2_32 crypt32 bcrypt bcryptprimitives '
         'winhttp wininet secur32 version shlwapi gdi32 comdlg32 comctl32 rpcrt4 usp10 psapi dbghelp imagehlp '
         'netapi32 userenv normaliz dwmapi uxtheme oleacc setupapi winmm iphlpapi wldap32 mswsock propsys mpr '
-        'winspool urlmon dxgi d3d11 dbgeng dbgcore cabinet cryptbase powrprof msvcrt ucrtbase wintrust authz '
+        'winspool urlmon dxgi d3d11 d3d12 dwrite icuuc dbgeng dbgcore cabinet cryptbase powrprof msvcrt ucrtbase wintrust authz '
         'advpack ncrypt hid dnsapi pdh wtsapi32 cfgmgr32 imm32 netutils msi').split())
     shared = [bundle/'runtime', bundle/'tools/cmake/bin', bundle/'tools/ninja',
               bundle/'tools/mingw/bin', bundle/'tools/mingw/opt/bin', bundle/'tools/arm-gcc/bin',
