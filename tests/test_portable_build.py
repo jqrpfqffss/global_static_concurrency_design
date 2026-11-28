@@ -495,6 +495,83 @@ if (-not $rejected) { throw 'Unsafe cleanup was accepted' }
         self.assertEqual(config.read_bytes(),original)
         self.assertEqual(sha256(old_zip), old_hash)
 
+    def test_mixed_concurrent_publications_keep_each_directory_paired_with_its_zip(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier, Event, local
+        import zipfile
+        from scripts.publish_portable import publish, sha256
+
+        output = self.root / 'shared'
+        payloads = {}
+        for label in ('only-zip', 'both'):
+            bundle = self.root / label
+            bundle.mkdir()
+            identity = bundle / 'version.txt'
+            identity.write_text(label)
+            (bundle / 'FILES.sha256.json').write_text(json.dumps({'version.txt': sha256(identity)}))
+            archive = self.root / (label + '.zip')
+            with zipfile.ZipFile(archive, 'x') as candidate:
+                candidate.write(identity, 'ECRA-Portable/version.txt')
+            payloads[label] = bundle, archive
+
+        both_checked = Barrier(2)
+        receipt_published = Event()
+        thread = local()
+        lexists, rename = os.path.lexists, Path.rename
+
+        def check_at_same_time(path):
+            exists = lexists(path)
+            if Path(path).name == 'ECRA-Portable.zip.receipt.json' and not thread.checked:
+                thread.checked = True
+                both_checked.wait(timeout=5)
+            return exists
+
+        def allow_zip_only_to_finish_first(path, target):
+            if path.name == 'bundle' and target == output / 'ECRA-Portable':
+                receipt_published.wait(timeout=1)
+            result = rename(path, target)
+            if thread.label == 'only-zip' and path.name == 'receipt.json':
+                receipt_published.set()
+            return result
+
+        def issue(label):
+            thread.checked, thread.label = False, label
+            bundle, archive = payloads[label]
+            return publish(bundle, output, archive, zip_only=label == 'only-zip')
+
+        with patch('os.path.lexists', check_at_same_time), patch.object(Path, 'rename', allow_zip_only_to_finish_first):
+            with ThreadPoolExecutor(2) as workers:
+                released = dict(zip(payloads, workers.map(issue, payloads)))
+        self.assertNotEqual(released['only-zip']['zip'], released['both']['zip'])
+        directory = Path(released['both']['bundle'])
+        self.assertEqual(directory.with_suffix('.zip'), Path(released['both']['zip']))
+        self.assertEqual((directory / 'version.txt').read_text(), 'both')
+        for label, result in released.items():
+            with zipfile.ZipFile(result['zip']) as actual:
+                self.assertEqual(actual.read('ECRA-Portable/version.txt').decode(), label)
+            self.assertEqual(json.loads(Path(result['zip'] + '.receipt.json').read_text())['sha256'], sha256(Path(result['zip'])))
+        self.assertFalse(list(output.glob('.*')))
+
+    def test_failed_final_rename_leaves_no_receipt_for_a_missing_zip(self):
+        from scripts.publish_portable import publish
+        archive = self.root / 'candidate.zip'
+        archive.write_bytes(b'private candidate')
+        output = self.root / 'delivery'
+        output.mkdir()
+        previous = output / 'ECRA-Portable.zip'
+        previous.write_bytes(b'existing release')
+        rename = Path.rename
+
+        def fail_after_receipt(path, target):
+            if path.name == 'release.zip':
+                raise PermissionError('injected final rename failure')
+            return rename(path, target)
+
+        with patch.object(Path, 'rename', fail_after_receipt), self.assertRaises(PermissionError):
+            publish(self.root, output, archive, zip_only=True)
+        self.assertEqual(list(output.iterdir()), [previous])
+        self.assertEqual(previous.read_bytes(), b'existing release')
+
 
 if __name__ == '__main__':
     unittest.main()

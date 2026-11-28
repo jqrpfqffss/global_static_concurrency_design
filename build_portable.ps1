@@ -320,7 +320,7 @@ try {
     $null = Invoke-Checked 'Uncompressed workspace acceptance' (Join-Path $testBundle 'runtime/python.exe') @(
         '-B',(Join-Path $testBundle 'validate_portable.py'),'--bundle',$testBundle,'--work',(Join-Path $evidence 'uncompressed'))
     if (Test-Path -LiteralPath (Join-Path $bundle 'workspace')) {
-        throw 'Acceptance created runtime data inside the distribution. Preserve it as evidence and rebuild in a new OutputDir; never package or automatically delete it.'
+        throw "Acceptance wrote runtime data into the private candidate '$bundle'. Inspect '$evidence' and retry the build after correcting the write location. You can reuse '$outputRoot'."
     }
     if (-not $SkipZip) {
         $candidate = Join-Path $stage 'ECRA-Portable.candidate.zip'

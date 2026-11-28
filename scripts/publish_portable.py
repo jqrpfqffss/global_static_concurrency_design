@@ -1,5 +1,6 @@
 """Publish a verified Windows build without replacing a user's existing release."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -17,12 +18,43 @@ def sha256(path):
     return digest.hexdigest()
 
 
+@contextmanager
+def release_name(output):
+    """Reserve one basename across directory-only, ZIP-only and paired publications."""
+    name = 'ECRA-Portable'
+    temporary = getattr(os, 'O_TEMPORARY', 0)
+    while True:
+        directory = output / name
+        archive = output / (name + '.zip')
+        receipt = output / (name + '.zip.receipt.json')
+        targets = (directory, archive, receipt)
+        if not any(os.path.lexists(path) for path in targets):
+            claim = output / ('.' + name + '.publishing')
+            try:
+                handle = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY | temporary, 0o600)
+            except FileExistsError:
+                pass
+            except PermissionError:
+                if not os.path.lexists(claim):
+                    raise
+            else:
+                try:
+                    # A previous publisher may have finished between the first check and our claim.
+                    if not any(os.path.lexists(path) for path in targets):
+                        yield targets
+                        return
+                finally:
+                    os.close(handle)
+                    if not temporary:
+                        claim.unlink()
+        name = 'ECRA-Portable-' + uuid.uuid4().hex[:12]
+
+
 def publish(bundle, output, archive=None, *, expected_sha256=None, zip_only=False):
     """Stage on the destination volume and make the ZIP visible last.
 
-    The directory rename claims a common basename for concurrent publishers.
-    Windows rename fails if a destination exists. Never move or clean an
-    existing user's directory, even when its name looks like a release.
+    Windows releases the exclusive name claim when its process handle closes.
+    Final renames also refuse to replace existing files on Windows.
     """
     if zip_only and archive is None:
         raise ValueError('ZIP-only publication requires a verified archive')
@@ -49,29 +81,23 @@ def publish(bundle, output, archive=None, *, expected_sha256=None, zip_only=Fals
             receipt = dict(source='ECRA extracted acceptance', sha256=digest, size=candidate.stat().st_size)
             (stage / 'receipt.json').write_text(json.dumps(receipt, indent=2), encoding='utf-8')
 
-        name = 'ECRA-Portable'
-        while True:
-            target = output / name
-            zip_path = output / (name + '.zip')
-            receipt_path = output / (name + '.zip.receipt.json')
-            if not any(os.path.lexists(path) for path in (target, zip_path, receipt_path)):
-                try:
-                    if zip_only:
-                        (stage / 'receipt.json').rename(receipt_path)
-                    else:
-                        copied.rename(target)
-                    break
-                except FileExistsError:
-                    pass
-            name = 'ECRA-Portable-' + uuid.uuid4().hex[:12]
-
-        result = {} if zip_only else dict(bundle=str(target))
-        if receipt is not None:
+        with release_name(output) as (target, zip_path, receipt_path):
+            result = {}
             if not zip_only:
-                (stage / 'receipt.json').rename(receipt_path)
-            candidate.rename(zip_path)
-            result.update(zip=str(zip_path), **receipt)
-        return result
+                copied.rename(target)
+                result['bundle'] = str(target)
+            if receipt is not None:
+                provisional_receipt = stage / 'receipt.json'
+                receipt_identity = provisional_receipt.stat()
+                provisional_receipt.rename(receipt_path)
+                try:
+                    candidate.rename(zip_path)
+                except OSError:
+                    if receipt_path.exists() and os.path.samestat(receipt_path.lstat(), receipt_identity):
+                        receipt_path.rename(provisional_receipt)
+                    raise
+                result.update(zip=str(zip_path), **receipt)
+            return result
 
 
 if __name__ == '__main__':
