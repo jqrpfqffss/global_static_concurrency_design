@@ -1,6 +1,7 @@
 from contextlib import closing
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -31,6 +32,30 @@ class WorkingSnapshotTests(unittest.TestCase):
     def hashes(self):
         return {p.relative_to(self.repo).as_posix():hashlib.sha256(p.read_bytes()).hexdigest()
             for p in self.repo.rglob('*') if p.is_file()}
+
+    @unittest.skipUnless(os.name=='nt','Windows Git path limit')
+    def test_internal_git_length_failure_retries_same_transport_in_owned_stage(self):
+        original=snapshot._git
+        attempts=[]
+        def simulate_length_limit(root,*args,**kwargs):
+            if args and args[0]=='clone':
+                attempts.append(args)
+                if len(attempts)==1:
+                    raise ValueError("fatal: '$GIT_DIR' too big")
+            return original(root,*args,**kwargs)
+        (self.repo/'main.c').write_bytes(b'int staged;');self.git('add','main.c')
+        (self.repo/'main.c').write_bytes(b'int working;')
+        before=self.hashes()
+        with patch.object(snapshot,'_git',side_effect=simulate_length_limit):
+            receipt=snapshot.capture(self.repo,dict(analysis=self.analysis))
+        tree=Path(receipt['source_root'])
+        self.assertEqual([a[:-1] for a in attempts],[attempts[0][:-1]]*2)
+        self.assertIn('--no-local',attempts[1]);self.assertIn('--no-hardlinks',attempts[1])
+        self.assertFalse(Path(attempts[1][-1]).parent.exists())
+        self.assertEqual(original(tree,'show',':main.c'),b'int staged;')
+        self.assertEqual((tree/'main.c').read_bytes(),b'int working;')
+        self.assertFalse((tree/'.git/objects/info/alternates').exists())
+        self.assertEqual(self.hashes(),before)
 
     def test_staged_worktree_rename_delete_untracked_ignored_and_binary_bytes_are_independent(self):
         (self.repo/'main.c').write_bytes(b'int staged;\r\n');self.git('add','main.c')

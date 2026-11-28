@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import tempfile
 import uuid
 
 from .workspace import context,no_links,canonical,studio_data_root
@@ -108,6 +109,31 @@ def _pack_index_objects(repo,target,folder,conn):
                     if process.stdin is not None and not process.stdin.closed:process.stdin.close()
 
 
+def _clone_working_repository(repo, tree, template, data, progress):
+    options = ('clone', '--quiet', '--no-checkout', '--no-local', '--no-hardlinks',
+               '--template='+str(template), '--', str(repo))
+    try:
+        _git(repo, *options, str(tree))
+    except ValueError as exc:
+        if os.name != 'nt' or "'$GIT_DIR' too big" not in str(exc) or no_links(tree).exists():
+            raise
+        # fetch-pack resolves junctions before passing GIT_DIR to index-pack.
+        # A short physical stage preserves the original upload-pack semantics.
+        stage_root = no_links(data/'work')
+        stage_root.mkdir(parents=True, exist_ok=True)
+        progress(f'Git 内部对象路径过长，正在 {stage_root} 独立克隆并校验后移回 {tree}')
+        with tempfile.TemporaryDirectory(prefix='g-', dir=stage_root) as scratch:
+            staged = no_links(Path(scratch)/'repo')
+            _git(repo, *options, str(staged))
+            if no_links(staged/'.git/objects/info/alternates').exists():
+                raise ValueError(f'工作区副本 {staged} 引用了外部对象，不能发布')
+            _git(staged, 'fsck', '--full', '--no-dangling')
+            staged.rename(tree)
+        admin = Path(_git(tree, 'rev-parse', '--absolute-git-dir').decode('utf-8').strip()).resolve()
+        if admin != tree/'.git':
+            raise ValueError(f'临时克隆移回 {tree} 后，Git 管理目录与工作副本不一致')
+
+
 def capture(root,cfg,progress=None):
     """Return an independently owned working-byte capture, without scanning it."""
     progress=progress or (lambda _:None)
@@ -145,7 +171,7 @@ def capture(root,cfg,progress=None):
                 with (folder/name).open('xb') as stream:_git(repo,*args,output=stream)
             template=folder/'empty-template';template.mkdir()
             progress('复制独立Git对象库，不更改原.git管理目录')
-            _git(repo,'clone','--quiet','--no-checkout','--no-local','--no-hardlinks','--template='+str(template),'--',str(repo),str(tree))
+            _clone_working_repository(repo,tree,template,data,progress)
             if _git(tree,'rev-parse','HEAD').decode('ascii').strip()!=head:raise ValueError('复制期间HEAD变化')
             _git(tree,'config','core.hooksPath',str(template))
             _pack_index_objects(repo,tree,folder,conn)
