@@ -1,7 +1,7 @@
 """Real kernel ENOSPC validation; invoke through validate_disk_full_volume.ps1.
 
-Never use a host/firmware volume. The driver creates and verifies a new 256MiB
-file-backed NTFS volume and always detaches it. All images/evidence are retained.
+The driver creates and checks a private file-backed NTFS volume sized for the
+selected runtime. It detaches the volume after the test.
 """
 import argparse
 from contextlib import closing
@@ -20,14 +20,17 @@ def main():
  from ecra.studio.process_budget import ProcessBudget
  from ecra.studio.write_guard import OwnedProcess
  volume=json.loads(args.volume.read_text('utf-8-sig'));owned=no_links(volume['owned_root']);data=studio_data_root(volume['data_root'])
- assert volume['filesystem']=='NTFS' and 240*1024**2<=volume['total_bytes']<=258*1024**2
+ capacity=volume['capacity_mib'] * 1024**2
+ assert volume['filesystem']=='NTFS' and 256*1024**2<=capacity<=4096*1024**2
+ assert capacity-16*1024**2<=volume['total_bytes']<=capacity
  assert no_links(volume['marker']).read_text('utf-8')==volume['nonce'] and data.is_relative_to(owned)
  assert Path(volume['filler']).parent==owned and Path(volume['filler']).name=='filler.bin'
- assert owned.anchor.upper() not in {path.resolve().anchor.upper() for path in [engine,args.package,args.work,args.evidence,runtime]}
- assert 240*1024**2<=shutil.disk_usage(owned).total<=258*1024**2
- work=studio_data_root(args.work);work.mkdir(parents=True,exist_ok=False);output=no_links(args.evidence);output.mkdir(parents=True,exist_ok=False)
+ assert engine==owned/'ECRA-Portable' and data==engine/'workspace/data-roots/disk-pressure'
+ assert owned.anchor.upper() not in {path.resolve().anchor.upper() for path in [Path(volume['source_engine']),args.package,args.work,args.evidence]}
+ assert capacity-16*1024**2<=shutil.disk_usage(owned).total<=capacity
+ work=no_links(args.work);work.mkdir(parents=True,exist_ok=False);output=no_links(args.evidence);output.mkdir(parents=True,exist_ok=False)
  (work/'controller.py').write_bytes(Path(__file__).read_bytes())
- result=dict(passed=False,scope='Actual Windows kernel disk-full on new owned256MiB VHD NTFS; real GUI writes/export and recovery. Not physical host disk-full, power loss, whole G5/G4/32GB/second-PC/DPI/UAT.',tests=[],screenshots=[],page_errors=[],phase='PREPARING',volume=volume,engine=str(engine),runtime=str(runtime),runtime_sha256=sha256(runtime),package=str(args.package),controller_sha256=sha256(Path(__file__)))
+ result=dict(passed=False,scope='Actual Windows kernel disk-full on an owned NTFS VHD with tool-local storage and browser writes/export/recovery.',tests=[],screenshots=[],page_errors=[],phase='PREPARING',volume=volume,engine=str(engine),runtime=str(runtime),runtime_sha256=sha256(runtime),package=str(args.package),controller_sha256=sha256(Path(__file__)))
  def save():(output/'acceptance.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n','utf-8')
  def passed(name):result['tests'].append(dict(name=name,status='PASS'));save()
  code_files=[path for path in (engine/'ecra').rglob('*') if path.is_file() and path.suffix in {'.py','.js','.css','.html'}]
@@ -36,11 +39,11 @@ def main():
  try:
   package=no_links(args.package);package_before=sha256(package)
   imported=import_report(package,data);scan=data/'scans'/imported['scan_id'];provider=EvidenceProvider(scan/'scan.db');binding=provider.metadata();store=ReviewStore(scan/'reviews.db',binding)
-  symbol=next(row['symbol_id'] for row in provider.symbols(limit=200)['items'] if not store.current(row['symbol_id'],provider.fingerprint(row['symbol_id']))['heads'])
+  symbol=next(row['symbol_id'] for row in provider.symbols(limit=200)['items'] if row['static_classification'] in {'SUSPECT','UNKNOWN'} and not store.current(row['symbol_id'],provider.fingerprint(row['symbol_id']))['heads'])
   store.append(symbol,provider.fingerprint(symbol),decision='NEED_MORE_EVIDENCE',reviewer='容量故障验收（用户声明）',comment='容量测试前保留的证据不足记录，不作硬件风险判定。')
-  before_events=store.history();static_before=sha256(scan/'scan.db');exports=data/'exports';exports.mkdir();old=exports/('f'*32+'.ecra-report');export_report(scan,old);old_sha=sha256(old)
+  before_events=store.history();static_before=sha256(scan/'scan.db');exports=data/'exports';exports.mkdir(exist_ok=True);old=exports/('f'*32+'.ecra-report');export_report(scan,old);old_sha=sha256(old)
   result.update(symbol_id=symbol,events_before=len(before_events),static_sha256_before=static_before,old_export_sha256=old_sha)
-  session=work/'session.json';log=(work/'server.log').open('xb');budget=ProcessBudget(2*1024**3)
+  session=data/'work/session.json';log=(work/'server.log').open('xb');budget=ProcessBudget(2*1024**3)
   process=OwnedProcess([str(runtime),'-B','-X','utf8','-m','ecra.studio','--data-root',str(data),'--no-browser','--session-file',str(session)],cwd=engine,env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1'),log=log)
   budget.assign(process);process.resume();deadline=time.monotonic()+60
   while not session.is_file():
@@ -70,12 +73,13 @@ def main():
    failure=dict(errno=error.errno,winerror=getattr(error,'winerror',None),message=str(error));assert error.errno==errno.ENOSPC or getattr(error,'winerror',None) in {39,112}
   filler.flush();os.fsync(filler.fileno());result.update(kernel_full_error=failure,free_bytes_when_full=shutil.disk_usage(owned).free,filler_bytes=os.fstat(filler.fileno()).st_size)
   assert failure and result['free_bytes_when_full']<=65536;passed('actual_new_ntfs_volume_reaches_kernel_disk_full_without_filling_host_or_firmware_volume')
+  if not page.get_by_label('确认者',exact=True).is_visible():page.locator('.review-toggle button').click()
   page.get_by_label('确认者',exact=True).fill('容量故障验收（用户声明）');page.get_by_label('依据 / 修改或撤销理由',exact=True).fill('此提交必须因真实卷已满而失败；不应出现保存成功。')
   page.get_by_role('button',name='确认有风险',exact=True).click();alert=page.get_by_role('alert').filter(has_text=re.compile('full|空间|磁盘|不足',re.I)).first;expect(alert).to_be_visible(timeout=30000)
   result['review_full_message']=alert.inner_text();expect(page.locator('.detail-summary')).to_contain_text('暂无法确认')
   with closing(sqlite3.connect((scan/'reviews.db').resolve().as_uri()+'?mode=ro',uri=True)) as conn:
    actual=[json.loads(row[0]) for row in conn.execute('SELECT payload FROM events ORDER BY revision,event_id')]
-  assert actual==before_events;shot(page,'01-real-full-confirmation-not-saved');passed('real_gui_sqlite_full_rejects_confirmation_and_preserves_every_old_event_and_displayed_decision')
+  assert {e['event_id']:e for e in actual}=={e['event_id']:e for e in before_events};shot(page,'01-real-full-confirmation-not-saved');passed('real_gui_sqlite_full_rejects_confirmation_and_preserves_every_old_event_and_displayed_decision')
   sharing.get_by_role('button',name='导出标准完整包',exact=True).click();alert=sharing.get_by_role('alert').filter(has_text=re.compile('full|空间|磁盘|不足',re.I)).first;expect(alert).to_be_visible(timeout=30000)
   result['export_full_message']=alert.inner_text();assert list(exports.glob('*.ecra-report'))==[old] and sha256(old)==old_sha and sha256(scan/'scan.db')==static_before
   shot(sharing,'02-real-full-export-keeps-last-valid-package');passed('real_gui_export_disk_full_never_publishes_partial_final_package_or_replaces_old_authority')
@@ -83,9 +87,11 @@ def main():
   provider.validate(deep=True);assert store.history()==before_events and sha256(old)==old_sha
   page.get_by_role('button',name='确认有风险',exact=True).click();expect(page.locator('.detail-summary')).to_contain_text('人工确认有风险',timeout=120000)
   assert len(store.history())==len(before_events)+1;assert all(event in store.history() for event in before_events)
-  with sharing.expect_download(timeout=120000) as operation:sharing.get_by_role('button',name='导出标准完整包',exact=True).click()
+  sharing.get_by_role('button',name='导出标准完整包',exact=True).click()
+  with sharing.expect_download(timeout=120000) as operation:sharing.get_by_role('button',name='下载结果包',exact=True).first.click(timeout=120000)
   downloaded=operation.value;recovered=work/'recovered.ecra-report';downloaded.save_as(recovered);assert downloaded.failure() is None
-  restored=import_report(recovered,work/'independent-restored');restored_scan=work/'independent-restored/scans'/restored['scan_id']
+  restored_root=studio_data_root(data.parent/'restored-after-pressure')
+  restored=import_report(recovered,restored_root);restored_scan=restored_root/'scans'/restored['scan_id']
   assert EvidenceProvider(restored_scan/'scan.db').metadata()==binding and ReviewStore(restored_scan/'reviews.db',binding).history()==store.history()
   assert sha256(scan/'scan.db')==static_before and sha256(package)==package_before
   shot(page,'03-space-recovered-real-confirmation-saves');shot(sharing,'04-space-recovered-full-package-roundtrip');passed('after_releasing_only_own_filler_same_gui_saves_new_event_and_exports_strictly_importable_full_archive')

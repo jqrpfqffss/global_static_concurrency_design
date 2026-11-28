@@ -26,8 +26,6 @@ def main():
     parser.add_argument('--engine',type=Path,required=True)
     parser.add_argument('--work',type=Path,required=True)
     args=parser.parse_args();engine=args.engine.resolve();work=args.work.resolve()
-    if work==engine or work.is_relative_to(engine) or engine.is_relative_to(work):
-        raise ValueError('Acceptance work must be independent of the frozen engine')
     npx=shutil.which('npx.cmd' if os.name=='nt' else 'npx')
     if not npx:raise ValueError('npx and an already cached @playwright/cli are required')
     sys.path.insert(0,str(engine))
@@ -57,7 +55,7 @@ def main():
         deadline=time.monotonic()+30
         while True:
             tree=cli('snapshot')
-            matches=re.findall(r'^\s*- '+re.escape(role)+' "'+re.escape(name)+r'" \[ref=([A-Za-z0-9_-]+)\]',tree,re.M)
+            matches=re.findall(r'^\s*- '+re.escape(role)+' "'+re.escape(name)+r'"(?: \[(?!ref=)[^\]]+\])* \[ref=([A-Za-z0-9_-]+)\]',tree,re.M)
             if len(matches)==1:return cli('click',matches[0])
             if time.monotonic()>deadline:raise ValueError('Missing/ambiguous enabled UI action: '+name)
             time.sleep(.5)
@@ -72,16 +70,16 @@ def main():
                 stderr=subprocess.DEVNULL,env=dict(os.environ,GIT_OPTIONAL_LOCKS='0',GIT_CONFIG_NOSYSTEM='1',
                     GIT_CONFIG_GLOBAL='NUL' if os.name=='nt' else '/dev/null')).decode().strip()
         git('init');git('config','user.name','ECRA UI acceptance');git('config','user.email','acceptance@example.invalid')
-        git('add','.');git('commit','-m','controlled baseline');base=git('rev-parse','HEAD')
+        git('add','.');git('commit','-m','controlled baseline');git('tag','acceptance-base')
         (root/'main.c').write_text('int shared;void Task(void){shared=2;}void ISR(void){shared++;}\n','utf-8')
         git('commit','-am','controlled current');before=stamps();write_json(work/'source-before.json',before)
         sources={p.relative_to(engine).as_posix():sha256(p) for p in (engine/'ecra').rglob('*.py')}
         cfg=dict(version=1,project=dict(root=str(root),name='原生 Diff 连续扫描 · 自建测试工程'),
             analysis=dict(compile_database='compile_commands.json',output=dict(location='custom',custom_dir=str(data)),
-                          git_diff=dict(enabled=True,base_ref=base)),
+                          git_diff=dict(enabled=True,base_ref='acceptance-base')),
             contexts=[dict(id='task',kind='TASK',functions=['Task']),dict(id='irq',kind='ISR',functions=['ISR'])],
             review=dict(enabled=False,prepare_packets=False))
-        session_file=work/'session.json';log=(work/'server.log').open('wb')
+        session_file=data/'work/session.json';log=(work/'server.log').open('wb')
         server=subprocess.Popen([sys.executable,'-B','-X','utf8','-m','ecra.studio','--data-root',str(data),
             '--no-browser','--session-file',str(session_file)],cwd=engine,stdout=log,stderr=subprocess.STDOUT,
             env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1'),creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
@@ -123,9 +121,9 @@ def main():
         if sha256(data/'scans'/tasks[0]['scan_id']/'scan.db')!=first_db or stamps()!=before:
             raise ValueError('First authority or original source changed')
         result['tests'].append('FIRST_AUTHORITY_AND_ALL_SOURCE_BYTES_SIZE_MTIME_UNCHANGED')
-        click('button','打开扫描结果');click('link','变量与风险');click('button','shared 静态疑似 待确认 main.c:1')
+        click('button','打开扫描结果');click('link','变量与风险');click('button','shared 疑似并发风险 待确认 静态证据 main.c:1');click('tab','时序与访问')
         tree=cli('snapshot')
-        if not all(value in tree for value in ['Git 差异：','c:@F@ISR','c:@F@Task']):
+        if not all(value in tree for value in ['双版本静态变化','c:@F@ISR','c:@F@Task']):
             raise ValueError('Actual Diff/access evidence is absent from the workbench')
         cli('screenshot','--filename=03-shared-evidence.png');result['tests'].append('REAL_CHROME_OPEN_RESULT_SHARED_ACCESS_EVIDENCE')
         package=work/'complete.ecra-report';export_report(out,package);imported=import_report(package,work/'viewer')

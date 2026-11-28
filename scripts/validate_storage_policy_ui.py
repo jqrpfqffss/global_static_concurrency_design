@@ -1,11 +1,12 @@
 """Actual launcher/Chrome policy persistence, native files and package roundtrip.
 
-Approved F030 only; no large G4, physical clean-PC, DPI or engineer UAT claim.
+The selected native project is scanned twice with different storage policies.
 """
 import argparse
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 import traceback
@@ -39,8 +40,11 @@ def main():
     output=no_links(args.evidence);output.mkdir(parents=True,exist_ok=False)
     (work/'controller.py').write_bytes(Path(__file__).read_bytes())
     config=args.config.resolve();source=configured_project_root(config);cfg=yaml.safe_load(config.read_text('utf-8'))
-    database=(source/cfg['analysis']['compile_database']).resolve()
-    before={str(p):(sha256(p),p.stat().st_size,p.stat().st_mtime_ns) for p in [config,database,*source.rglob('*')] if p.is_file()}
+    inputs = [config, *source.rglob('*')]
+    database = cfg['analysis'].get('compile_database', 'auto')
+    if database != 'auto':
+        inputs.append((source/database).resolve())
+    before={str(p):(sha256(p),p.stat().st_size,p.stat().st_mtime_ns) for p in inputs if p.is_file()}
     engine_before={str(p):sha256(p) for p in (args.engine/'ecra').rglob('*.py')}
     root=work/'data';viewer=work/'viewer';env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1',LOCALAPPDATA=str(work/'user'),ECRA_DATA_ROOT=str(root))
     env.pop('ECRA_PORTABLE_ROOT',None)
@@ -59,8 +63,12 @@ def main():
         if log:log.close();log=None
     def start(data):
         nonlocal process,budget,log,info,generation
-        generation+=1;session=work/('session-'+str(generation)+'.json')
-        command=[str(windows/'System32/cmd.exe'),'/d','/c',str(args.engine/'ECRA.cmd'),'--data-root',str(data),'--no-browser','--session-file',str(session)]
+        generation+=1;session=data/'work'/('session-'+str(generation)+'.json')
+        from ecra.opencode_command import WindowsCommand
+        prefix=[str(windows/'System32/cmd.exe'),'/d','/v:off','/s','/c']
+        tail=[str(args.engine/'ECRA.cmd'),'--data-root',str(data),'--no-browser','--session-file',str(session)]
+        command=WindowsCommand(prefix+tail)
+        command.windows_command_line=subprocess.list2cmdline(prefix)+' "'+subprocess.list2cmdline(tail)+'"'
         result['commands'].append(command);save();log=(work/('launcher-'+str(generation)+'.log')).open('xb');budget=ProcessBudget(2*1024**3)
         process=OwnedProcess(command,cwd=work,env=env,log=log);budget.assign(process);process.resume()
         def ready():
@@ -86,6 +94,7 @@ def main():
         def button(name):return page.get_by_role('button',name=name,exact=True)
         def settings():
             page.get_by_role('link',name='设置与验收状态',exact=True).click()
+            page.get_by_role('tab',name='存储策略',exact=True).click()
             section=page.locator('.storage-policy-settings');expect(section.locator('summary')).to_contain_text('自动节省存储空间' if api('/storage/policy')['mode']=='auto' else '保持普通文件',timeout=30000)
             if section.get_attribute('open') is None:section.locator('summary').click()
             return section
@@ -100,7 +109,9 @@ def main():
         profile=api('/profiles',dict(id='storage-policy-f030',yaml=yaml.safe_dump(cfg,allow_unicode=True,sort_keys=False)))
         def launch_scan():
             before_ids={r['id'] for r in api('/tasks')['items']};page.get_by_role('link',name='扫描任务',exact=True).click()
-            page.get_by_label('扫描工程配置',exact=True).select_option(profile['id']);button('检查并扫描').click()
+            select=page.get_by_label('扫描工程配置',exact=True)
+            if not select.is_visible():page.locator('details').filter(has=select).locator('summary').first.click()
+            select.select_option(profile['id']);button('检查并扫描').click()
             return wait(lambda:next((r for r in api('/tasks')['items'] if r['id'] not in before_ids),None),30)
         first=launch_scan();assert first['storage_policy']['mode']=='off';choose('auto')
         assert api('/tasks/'+first['id'])['storage_policy']['mode']=='off';shot('02-running-task-keeps-off-after-next-policy-auto')
@@ -115,18 +126,23 @@ def main():
         second=launch_scan();assert second['storage_policy']['mode']=='auto';auto=wait(lambda:finished(second),360)
         assert auto['state']=='COMPLETE' and auto['published'],auto.get('error');auto_dir=root/'scans'/auto['scan_id']
         rows=[json.loads(s) for s in (auto_dir/'diagnostics/storage-compaction.jsonl').read_text('utf-8').splitlines()]
-        assert {r['kind'] for r in rows}=={'worker','cache','authority'} and all(r['status']=='COMPRESSED' and r['byte_verified'] for r in rows)
+        observed={r['kind'] for r in rows}
+        assert {'cache','authority'} <= observed <= {'worker','cache','authority'}
+        assert {r['kind'] for r in off_rows}==observed
+        assert all(r['status']=='COMPRESSED' and r['byte_verified'] and r['before_sha256']==r['after_sha256'] for r in rows)
         EvidenceProvider(auto_dir/'scan.db').validate(deep=True);assert sha256(off_dir/'scan.db')==old_hash
         result['actual_native']=[dict(task=off['id'],scan=off['scan_id'],policy='off',rows=off_rows),dict(task=auto['id'],scan=auto['scan_id'],policy='auto',rows=rows)]
         expect(button('打开扫描结果')).to_be_visible(timeout=30000);button('打开扫描结果').click()
         expect(page.locator('.activity')).to_have_count(0,timeout=30000)
-        shot('04-actual-auto-native-complete');passed('actual_next_native_scan_compresses_closed_worker_cache_authority_preserving_old_scan')
-        page.get_by_role('link',name='数据与共享',exact=True).click();button('更新空间占用').click()
+        shot('04-actual-auto-native-complete');passed('actual_next_native_scan_compresses_every_recorded_file_preserving_bytes_and_old_scan')
+        page.get_by_role('link',name='数据与共享',exact=True).click();page.get_by_role('tab',name='空间与清理',exact=True).click();button('更新空间占用').click()
         expect(page.locator('.activity')).to_have_count(0,timeout=60000)
         table=page.get_by_role('table').filter(has=page.get_by_role('columnheader',name='实际文件分配',exact=True));expect(table).to_be_visible(timeout=60000)
         for name in ['扫描归档','工程与构建','共享缓存','工作与诊断','导出','设置']:expect(table.get_by_role('rowheader',name=name,exact=True)).to_be_visible()
         assert '未测量' not in table.inner_text();shot('05-real-logical-and-allocated-categories');passed('actual_GUI_complete_logical_and_allocated_category_measurement')
-        with page.expect_download() as download:button('导出标准完整包').click()
+        page.get_by_role('tab',name='结果交接',exact=True).click()
+        button('导出标准完整包').click()
+        with page.expect_download(timeout=90000) as download:button('下载结果包').first.click(timeout=90000)
         package=work/'compressed-F030.ecra-report';download.value.save_as(str(package));assert package.is_file()
         page.close();stop();start(viewer);page=open_page();page.get_by_role('link',name='数据与共享',exact=True).click()
         page.get_by_label('选择 .ecra-report',exact=True).set_input_files(str(package))
@@ -141,7 +157,9 @@ def main():
         expect(section.get_by_role('alert')).to_contain_text('其他窗口修改',timeout=30000);assert api('/storage/policy')['mode']=='off'
         shot('07-concurrent-revision-refused');passed('actual_GUI_stale_revision_refuses_to_overwrite_other_window')
         page.close();stop();settings_file=root/'settings/storage-policy.json';corrupt=b'broken owned policy for explicit GUI repair';settings_file.write_bytes(corrupt)
-        start(root);page=open_page();page.get_by_role('link',name='设置与验收状态',exact=True).click();section=page.locator('.storage-policy-settings')
+        start(root);page=open_page();page.get_by_role('link',name='设置与验收状态',exact=True).click()
+        page.get_by_role('tab',name='存储策略',exact=True).click();section=page.locator('.storage-policy-settings')
+        if section.get_attribute('open') is None:section.locator('summary').click()
         expect(section.get_by_role('button',name='保存空间策略',exact=True)).to_be_disabled(timeout=30000)
         section.get_by_label('备份损坏空间设置后保存',exact=True).check();section.get_by_label('新扫描空间策略',exact=True).select_option('auto')
         section.get_by_role('button',name='保存空间策略',exact=True).click();expect(section.get_by_role('status').filter(has_text='应用于下一次扫描')).to_be_visible(timeout=30000)

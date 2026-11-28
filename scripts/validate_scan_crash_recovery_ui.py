@@ -1,4 +1,4 @@
-"""Actual owned-worker/service crash and GUI retry against approved F030 inputs.
+"""Actual owned-worker/service crash and GUI retry against a real selected ARM project.
 
 No mocked API/process result. Each run needs a fresh private root. Existing native
 archives, human declarations and input bytes must survive both injected crashes.
@@ -70,7 +70,7 @@ def main():
         with urllib.request.urlopen(request,timeout=30) as response:return json.load(response)
     def start_service():
         nonlocal server,log,generation,info
-        generation+=1;session=work/('session-'+str(generation)+'.json')
+        generation+=1;session=data/'work'/('session-'+str(generation)+'.json')
         log=(work/('server-'+str(generation)+'.log')).open('xb')
         server=subprocess.Popen([str(args.python),'-B','-X','utf8','-m','ecra.studio','--data-root',str(data),
             '--no-browser','--session-file',str(session)],cwd=args.engine,
@@ -129,8 +129,12 @@ def main():
         page=task_page();first=completed(page,launch(page,set()))
         page.get_by_role('button',name='打开扫描结果',exact=True).click()
         page.get_by_role('link',name='变量与风险',exact=True).click()
-        page.get_by_label('查找变量、文件或规范身份',exact=True).fill('HCLK');page.get_by_role('button',name='搜索',exact=True).click()
+        archived=EvidenceProvider(data/'scans'/first['scan_id']/'scan.db')
+        symbol=archived.symbols(limit=1)['items'][0]['symbol_id']
+        page.get_by_role('button',name='清空',exact=True).click()
+        page.get_by_label('查找变量、文件或规范身份',exact=True).fill(symbol);page.get_by_role('button',name='搜索',exact=True).click()
         expect(page.locator('.symbol')).to_have_count(1);page.locator('.symbol').click()
+        page.locator('.review-toggle button').click()
         page.get_by_label('确认者',exact=True).fill('U08异常退出自动化验收声明')
         page.get_by_label('依据 / 修改或撤销理由',exact=True).fill('暂无法确认；仅验证独立验收数据的故障恢复，不作固件安全证明')
         page.get_by_role('button',name='暂无法确认',exact=True).click()
@@ -141,12 +145,12 @@ def main():
         page.get_by_role('link',name='扫描任务',exact=True).click()
         crashed=launch(page,{t['id'] for t in api('/tasks')['items']});worker=actual_worker(crashed);declared=identity(worker)
         assert worker.create_time()==declared['created'];worker.terminate();worker.wait(timeout=15)
-        expect(page.get_by_role('heading',name='扫描失败',exact=True)).to_be_visible(timeout=30000)
+        expect(page.get_by_role('heading',name='扫描分析 · 失败',exact=True)).to_be_visible(timeout=30000)
         value=api('/tasks/'+crashed['id']);assert value['state']=='FAILED' and not value['published']
         expect(page.get_by_role('button',name='打开扫描结果',exact=True)).to_have_count(0)
         original_survives(first_id,first_sha,first_events,pointer);screenshot(page,'02-worker-crash-old-scan-retained')
         r['tests'].append(dict(name='actual_owned_worker_crash_preserves_valid_scan_pointer_and_events',status='PASS',injected_process=declared));save()
-        known={t['id'] for t in api('/tasks')['items']};page.get_by_role('button',name='从已验证 TU 恢复 / 重试',exact=True).click()
+        known={t['id'] for t in api('/tasks')['items']};page.get_by_role('button',name='校验输入并重试扫描',exact=True).click()
         retry=wait(lambda:next((t for t in api('/tasks')['items'] if t['id'] not in known),None),30)
         recovered=completed(page,retry);assert recovered['tu_cache']['hits']>0,recovered.get('tu_cache')
         assert sha(data/'scans'/first_id/'scan.db')==first_sha and events(first_id)==first_events
@@ -168,11 +172,11 @@ def main():
         original_survives(stable_id,stable_sha,stable_events,pointer)
         page.close();start_service();page=task_page()
         interrupted=api('/tasks/'+pending['id']);assert interrupted['state']=='INTERRUPTED' and not interrupted.get('published',False)
-        expect(page.get_by_role('heading',name='已停止 / 上次中断',exact=True)).to_be_visible(timeout=30000)
+        expect(page.get_by_role('heading',name='扫描分析 · 已停止 / 上次中断',exact=True)).to_be_visible(timeout=30000)
         expect(page.get_by_role('button',name='打开扫描结果',exact=True)).to_have_count(0)
         original_survives(stable_id,stable_sha,stable_events,pointer);screenshot(page,'04-service-reopened-interrupted')
         r['tests'].append(dict(name='actual_server_crash_kills_owned_descendants_and_reopen_keeps_valid_history',status='PASS',injected_server=parent_id,owned_descendants=owned));save()
-        known={t['id'] for t in api('/tasks')['items']};page.get_by_role('button',name='从已验证 TU 恢复 / 重试',exact=True).click()
+        known={t['id'] for t in api('/tasks')['items']};page.get_by_role('button',name='校验输入并重试扫描',exact=True).click()
         retried=wait(lambda:next((t for t in api('/tasks')['items'] if t['id'] not in known),None),30)
         final=completed(page,retried);assert final['tu_cache']['hits']>0
         assert sha(data/'scans'/first_id/'scan.db')==first_sha and events(first_id)==first_events

@@ -50,7 +50,7 @@ def main():
     def save():
         (output/'acceptance.json').write_text(json.dumps(state, ensure_ascii=False, indent=2)+'\n', 'utf-8')
     save()
-    session = work/'session.json'
+    session = work/'data/work/session.json'
     with (work/'server.log').open('xb') as log:
         server = subprocess.Popen([str(args.python), '-B', '-X', 'utf8', '-m', 'ecra.studio',
             '--data-root', str(work/'data'), '--no-browser', '--session-file', str(session)],

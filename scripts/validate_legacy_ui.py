@@ -6,6 +6,7 @@ scan or substitute this conversion for the full U21/large-project gates.
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -40,7 +41,7 @@ def main():
     (source/note).write_text('历史说明 <script>window.legacyInjected=true</script>\n'+'仅查看原字节，不能执行。'*1500,encoding='utf-8')
     root=json.loads((source/'scan_state.json').read_text(encoding='utf-8'))['project_root']
     source_hashes={str(file.relative_to(source)):sha256(file) for file in source.rglob('*') if file.is_file()}
-    session=work/'session.json';log=(work/'server.log').open('w',encoding='utf-8')
+    session=work/'data/work/session.json';log=(work/'server.log').open('w',encoding='utf-8')
     receipt=dict(passed=False,scope=__doc__,engine=str(args.engine.resolve()),python=str(args.python.resolve()),
         tests=[],page_errors=[],external_requests=[],native_windows_dpi='NOT_VERIFIED')
     server=subprocess.Popen([str(args.python),'-X','utf8','-B','-m','ecra.studio','--no-browser','--data-root',str(work/'data'),
@@ -69,7 +70,7 @@ def main():
             def shot(name):page.screenshot(path=str(output/(name+'.png')),full_page=True)
             try:
                 page.goto(info['url']);expect(page.get_by_role('heading',name='开始使用 ECRA Studio')).to_be_visible()
-                page.get_by_role('link',name='数据与共享',exact=True).click()
+                page.get_by_role('link',name='数据与共享',exact=True).click();page.get_by_role('tab',name='旧结果迁移',exact=True).click()
                 migration=page.locator('section[aria-label="旧结果只读迁移"]')
                 migration.get_by_label('旧结果目录（绝对路径）',exact=True).fill(str(source))
                 wrong_owner=work/'unrelated-original-firmware';wrong_owner.mkdir()
@@ -93,35 +94,40 @@ def main():
                 scan=scans[0];provider=EvidenceProvider(scan/'scan.db');store=ReviewStore(scan/'reviews.db',provider.metadata())
                 static_hash=sha256(scan/'scan.db')
                 receipt['tests'].append('native_legacy_copy_converts_through_real_ui_job')
-                page.get_by_role('button',name='无法判断 '+str(provider.counts()['UNKNOWN']),exact=True).click()
-                # Different approved native inputs can classify HCLK differently.
-                # Verify its identity in all classes, without altering evidence.
-                page.get_by_label('静态分类',exact=True).select_option('')
-                page.get_by_label('查找变量、文件或规范身份',exact=True).fill('HCLK')
+                page.get_by_role('link',name='变量与风险',exact=True).click()
+                page.get_by_role('button',name='清空',exact=True).click()
+                # Search the archived stable identity so same-name statics stay distinct.
+                target=provider.symbols(limit=1)['items'][0]
+                name=target['name'];symbol=target['symbol_id']
+                page.get_by_label('查找变量、文件或规范身份',exact=True).fill(symbol)
                 page.get_by_role('button',name='搜索',exact=True).click()
                 expect(page.locator('.symbol')).to_have_count(1);page.locator('.symbol').click()
-                expect(page.locator('.detail-heading h2')).to_have_text('HCLK')
+                expect(page.locator('.detail-heading h2')).to_have_text(name)
+                page.locator('.review-toggle button').click()
                 page.get_by_label('确认者',exact=True).fill('迁移验收声明')
                 page.get_by_label('依据 / 修改或撤销理由',exact=True).fill('验证旧归档中的新人工事件持久化，不作为原生安全结论')
                 page.get_by_role('button',name='暂无法确认',exact=True).click()
                 expect(page.locator('.conclusion')).to_contain_text('暂无法确认')
-                symbol=provider.symbols(search='HCLK')['items'][0]['symbol_id']
                 assert store.current(symbol,provider.fingerprint(symbol))['decision']=='NEED_MORE_EVIDENCE'
                 page.reload();page.get_by_role('link',name='人工确认',exact=True).click()
                 page.get_by_role('button',name='继续上次位置',exact=True).click()
-                expect(page.locator('.detail-heading h2')).to_have_text('HCLK')
+                expect(page.locator('.detail-heading h2')).to_have_text(name)
                 expect(page.locator('.conclusion')).to_contain_text('暂无法确认')
                 shot('03-legacy-confirmation-reopened')
                 receipt['tests'].append('converted_archive_decision_and_position_survive_reopen')
-                page.get_by_role('link',name='数据与共享',exact=True).click()
+                page.get_by_role('link',name='数据与共享',exact=True).click();page.get_by_role('tab',name='旧结果迁移',exact=True).click()
                 archive=page.locator('section[aria-label="旧归档原文件与复核历史"]')
                 archive.locator('article').filter(has_text=note).get_by_role('button',name='查看归档片段',exact=True).click()
-                expect(archive.locator('.legacy-preview')).to_contain_text('<script>window.legacyInjected=true</script>')
+                preview=page.get_by_role('dialog',name='旧审计文件内容',exact=True)
+                expect(preview.locator('.legacy-preview')).to_contain_text('<script>window.legacyInjected=true</script>')
                 assert page.evaluate('window.legacyInjected') is None
-                archive.get_by_role('button',name='继续读取下一段',exact=True).click()
-                expect(archive.get_by_text('UTF-8文本',exact=False)).to_be_visible()
+                span=preview.locator('p').filter(has_text=re.compile(r'^UTF-8文本 · 字节 \d+–\d+ / \d+$'))
+                first_end=int(re.search(r'字节 0–(\d+) /',span.inner_text()).group(1))
+                preview.get_by_role('button',name='继续读取下一段',exact=True).click()
                 assert page.evaluate('window.legacyInjected') is None
                 shot('04-legacy-opaque-audit-segments')
+                expect(span).to_contain_text(f'字节 {first_end}–')
+                preview.get_by_role('button',name='关闭窗口',exact=True).click()
                 receipt['tests'].append('opaque_original_audits_paginate_without_script_execution')
                 migration.get_by_label('旧结果目录（绝对路径）',exact=True).fill(str(source))
                 migration.get_by_label('旧记录中的原工程目录',exact=True).fill(root)

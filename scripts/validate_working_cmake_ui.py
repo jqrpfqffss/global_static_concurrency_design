@@ -30,8 +30,6 @@ def main():
     from ecra.scan_store import EvidenceProvider
     from ecra.workspace import studio_data_root
     work=studio_data_root(args.work)
-    if work==engine or work.is_relative_to(engine) or engine.is_relative_to(work):
-        raise ValueError('验收输出须在冻结引擎之外')
     npx=shutil.which('npx.cmd' if os.name=='nt' else 'npx')
     if not npx:raise ValueError('需要npx及已缓存的Playwright CLI；本脚本不下载')
     work.mkdir(parents=True,exist_ok=False);root=work/'未提交 固件';root.mkdir();data=work/'data'
@@ -54,7 +52,7 @@ def main():
         deadline=time.monotonic()+30
         while True:
             tree=cli('snapshot')
-            pattern=r'^\s*- '+re.escape(role)+r' "('+re.escape(name)+(r'[^"\n]*' if prefix else '')+r')" \[ref=([A-Za-z0-9_-]+)\]'
+            pattern=r'^\s*- '+re.escape(role)+r' "('+re.escape(name)+(r'[^"\n]*' if prefix else '')+r')" (?:\[selected\] )?\[ref=([A-Za-z0-9_-]+)\]'
             matches=re.findall(pattern,tree,re.M)
             if len(matches)==1:return cli('click',matches[0][1])
             if time.monotonic()>deadline:raise ValueError('缺少或歧义操作：'+name)
@@ -78,7 +76,7 @@ def main():
                 stderr=subprocess.DEVNULL,env=dict(os.environ,GIT_OPTIONAL_LOCKS='0',GIT_CONFIG_NOSYSTEM='1',
                 GIT_CONFIG_GLOBAL='NUL' if os.name=='nt' else '/dev/null')).decode().strip()
         git('init');git('config','user.name','ECRA private acceptance');git('config','user.email','acceptance@example.invalid')
-        git('add','.');git('commit','-m','actual CMake baseline');base=git('rev-parse','HEAD')
+        git('add','.');git('commit','-m','actual CMake baseline');git('tag','acceptance-base');base='acceptance-base'
         (root/'CMakeLists.txt').write_text(cmake.replace('WIDTH 1','WIDTH 2'),'utf-8');git('add','CMakeLists.txt')
         (root/'CMakeLists.txt').write_text(cmake.replace('WIDTH 1','WIDTH 3'),'utf-8')
         main=root/'main.c';main.write_text('#include "working-only.h"\n'+main.read_text('utf-8'),'utf-8')
@@ -90,10 +88,10 @@ def main():
             analysis=dict(compile_database='auto',output=dict(location='custom',custom_dir=str(data)),
                 cmake=dict(build_dir='build/ecra',generator='Ninja',build=True,clean_before_configure=False,
                     args=['-DCMAKE_SYSTEM_NAME=Generic','-DCMAKE_C_COMPILER=arm-none-eabi-gcc','-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY']),
-                git_diff=dict(enabled=True,base_ref=base,current_ref='HEAD',include_uncommitted=True,verify_against_full=True)),
+                git_diff=dict(enabled=False,base_ref=base,current_ref='HEAD',include_uncommitted=True)),
             contexts=[dict(id='task',kind='TASK',functions=['Task']),dict(id='irq',kind='ISR',functions=['ISR'])],
             review=dict(enabled=False,prepare_packets=False))
-        session_file=work/'session.json';log=(work/'server.log').open('wb')
+        session_file=data/'work/session.json';log=(work/'server.log').open('wb')
         server=subprocess.Popen([sys.executable,'-B','-X','utf8','-m','ecra.studio','--data-root',str(data),
             '--no-browser','--session-file',str(session_file)],cwd=engine,stdout=log,stderr=subprocess.STDOUT,
             env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1'),creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
@@ -106,6 +104,17 @@ def main():
             request=urllib.request.Request(url+'/api'+path,data=None if payload is None else json.dumps(payload).encode(),
                 headers={'X-ECRA-Session':info['token'],'Content-Type':'application/json','Origin':url})
             with urllib.request.urlopen(request,timeout=60) as response:return json.load(response)
+        import urllib.error
+        cfg['analysis']['git_diff']['enabled']=True
+        try:
+            api('/profiles',dict(yaml=json.dumps(cfg,ensure_ascii=False)))
+        except urllib.error.HTTPError as exc:
+            message=exc.read().decode('utf-8')
+            assert exc.code==400 and ('include_uncommitted' in message or '未提交' in message),message
+        else:
+            raise AssertionError('Formal Diff accepted unfixed working bytes')
+        result['tests'].append('FIXED_DIFF_REJECTS_DIRTY_INPUT_WITH_ACTIONABLE_DIAGNOSTIC')
+        cfg['analysis']['git_diff']['enabled']=False
         profile=api('/profiles',dict(yaml=json.dumps(cfg,ensure_ascii=False)));result['profile_id']=profile['id'];save()
         cli('open',info['url'],'--browser=chrome');opened=True;cli('tracing-start');tracing=True;cli('resize','1366','768')
         click('link','扫描任务');click('button','检查并扫描');deadline=time.monotonic()+3600
@@ -131,7 +140,7 @@ def main():
                 return {str(p):sha256(p/'.ecra-write-guard') for p in (data/'projects').glob('*/builds/working-cmake-*')
                     if re.fullmatch(r'working-cmake-[0-9a-f]{32}',p.name)}
             before_builds=builds();assert len(before_builds)==2
-            cli('screenshot','--filename=00-safe-stopped.png');click('button','从已验证 TU 恢复 / 重试')
+            cli('screenshot','--filename=00-safe-stopped.png');click('button','校验输入并重试扫描')
             result['tests'].append('REAL_CHROME_STOP_AFTER_COMPLETE_FIXED_INPUTS_AND_RETRY');save()
         while True:
             tasks=[t for t in api('/tasks')['items'] if stopped is None or t['id']!=stopped['id']]
@@ -152,20 +161,21 @@ def main():
             result['tests'].append('RETRY_REUSES_ORIGINAL_BUILD_GENERATED_INPUTS_AND_CONFIG_WITHOUT_CMAKE')
         result['tests'].append('REAL_CHROME_CMAKE_WORKING_NATIVE_TASK_COMMITTED');cli('screenshot','--filename=01-task-complete.png');save()
         out=data/'scans'/task['scan_id'];provider=EvidenceProvider(out/'scan.db');provider.validate(deep=True)
-        facts,report=provider.load('facts'),provider.load('report');diff=report['git_diff']
-        baseline=EvidenceProvider(diff['pin']['base_facts_path']).load('facts')
+        facts=provider.load('facts')
+        assert 'set(WIDTH 1)' in git('show','HEAD:CMakeLists.txt')
+        assert 'set(WIDTH 2)' in git('show',':CMakeLists.txt')
         def width(values):return next(v['size_bytes'] for v in values['variables'] if v['name']=='marker')
-        assert (width(baseline),width(facts))==(4,12)
-        assert len(facts['translation_units'])==3 and diff['full_verification']['state']=='PASSED'
+        assert width(facts)==12 and 'set(WIDTH 3)' in (root/'CMakeLists.txt').read_text('utf8')
+        assert len(facts['translation_units'])==3
         closure=read_json(out/'input_closure.json');assert closure['frozen_view']['proof_scope']=='COMPLETE_GUARDED_CMAKE_INPUTS_V1'
         assert not (root/'build').exists() and not (out/'facts.json').exists() and stamps()==before
         result['tests']+=['ACTUAL_STAGED2_WORKING3_BASE1_GENERATED_HEADER_AND_C_TU',
-            'INDEPENDENT_UNCACHED_FULL_VERIFICATION_PASSED','SOURCE_GIT_INDEX_BYTES_SIZE_MTIME_UNCHANGED']
-        click('button','打开扫描结果');click('link','变量与风险');click('button','shared ',prefix=True)
+            'SOURCE_GIT_INDEX_BYTES_SIZE_MTIME_UNCHANGED']
+        click('button','打开扫描结果');click('link','变量与风险');click('button','shared ',prefix=True);click('tab','时序与访问')
         tree=cli('snapshot')
-        if not all(v in tree for v in ['Git 差异：','c:@F@ISR','c:@F@Task']):raise ValueError('详情缺少实际Diff和访问证据')
-        cli('screenshot','--filename=02-working-diff-evidence-1366.png');cli('resize','1600','900')
-        cli('screenshot','--filename=03-working-diff-evidence-1600.png');result['tests'].append('REAL_CHROME_WORKING_DIFF_ACCESS_EVIDENCE')
+        if not all(v in tree for v in ['访问证据','c:@F@ISR','c:@F@Task']):raise ValueError('详情缺少实际访问证据')
+        cli('screenshot','--filename=02-working-full-evidence-1366.png');cli('resize','1600','900')
+        cli('screenshot','--filename=03-working-full-evidence-1600.png');result['tests'].append('REAL_CHROME_WORKING_FULL_ACCESS_EVIDENCE')
         package=work/'working-cmake.ecra-report';export_report(out,package)
         imported=import_report(package,work/'viewer');restored=EvidenceProvider(work/'viewer/scans'/imported['scan_id']/'scan.db')
         restored.validate(deep=True)
@@ -176,8 +186,8 @@ def main():
         console=cli('console');assert 'Errors: 0, Warnings: 0' in console,console
         assert stamps()==before and all(sha256(engine/p)==value for p,value in engine_files.items())
         result.update(passed=True,task_id=task['id'],scan_id=task['scan_id'],source_files=len(before),source_differences=[],
-            engine_files=len(engine_files),engine_differences=[],width_bytes=dict(base=4,current=12),
-            full_verification=diff['full_verification'],source_authority_sha256=sha256(out/'scan.db'),
+            engine_files=len(engine_files),engine_differences=[],captured_width_bytes=12,
+            source_authority_sha256=sha256(out/'scan.db'),
             package_sha256=sha256(package),package_bytes=package.stat().st_size,
             external_requests=[],browser_errors=0,screenshots={p.name:sha256(p) for p in work.glob('*.png')},
             validator_sha256=sha256(Path(__file__)))

@@ -6,6 +6,7 @@ Original firmware/results are never edited; no native/DPI/physical-second-PC cla
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -38,7 +39,7 @@ def main():
     before=inventory(source);receipt=dict(passed=False,scope=__doc__,tests=[],screenshots=[],page_errors=[],external_requests=[],physical_second_computer='NOT_VERIFIED',native_dpi='NOT_VERIFIED')
     servers=[];browser=context=playwright=None
     def service(name):
-        data=work/(name+'-data');session=work/(name+'-session.json');log=(work/(name+'-server.log')).open('wb')
+        data=work/(name+'-data');session=data/'work/session.json';log=(work/(name+'-server.log')).open('wb')
         server=subprocess.Popen([str(args.python),'-B','-X','utf8','-m','ecra.studio','--no-browser','--data-root',str(data),'--session-file',str(session)],
             cwd=args.engine,env=dict(os.environ,PYTHONIOENCODING='utf-8'),stdout=log,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
         servers.append((server,log));deadline=time.monotonic()+60
@@ -69,7 +70,7 @@ def main():
             (output/'progress.json').write_text(json.dumps(receipt,ensure_ascii=False,indent=2),'utf-8');print('PASS '+name,flush=True)
         page.get_by_role('button',name='打开示例',exact=True).click();expect(page.get_by_role('heading',name='先处理需要核实的变量',exact=True)).to_be_visible(timeout=60000)
         existing=next(p for p in (data/'scans').iterdir() if (p/'scan.db').is_file());existing_sha=sha256(existing/'scan.db')
-        page.get_by_role('link',name='数据与共享',exact=True).click();migration=page.get_by_role('region',name='旧结果只读迁移',exact=True)
+        page.get_by_role('link',name='数据与共享',exact=True).click();page.get_by_role('tab',name='旧结果迁移',exact=True).click();migration=page.get_by_role('region',name='旧结果只读迁移',exact=True)
         migration.get_by_label('旧结果目录（绝对路径）',exact=True).fill(str(source));migration.get_by_label('旧记录中的原工程目录',exact=True).fill(root)
         migration.get_by_role('button',name='检查旧目录与归属',exact=True).click();expect(migration.get_by_role('alert')).to_contain_text('缺少完整facts.json')
         assert len(list((data/'scans').iterdir()))==1
@@ -86,26 +87,34 @@ def main():
         static=sha256(scan/'scan.db');passed('explicit_real_ui_migration_publishes_only_unverified_navigation_and_complete_original_bytes')
         archive=page.get_by_role('region',name='旧归档原文件与复核历史',exact=True)
         archive.locator('article').filter(has_text=note).get_by_role('button',name='查看归档片段',exact=True).click()
-        expect(archive.locator('.legacy-preview')).to_contain_text('<script>window.legacyInjected=true</script>');assert page.evaluate('window.legacyInjected') is None
-        archive.get_by_role('button',name='继续读取下一段',exact=True).click();assert page.evaluate('window.legacyInjected') is None
+        preview=page.get_by_role('dialog',name='旧审计文件内容',exact=True)
+        expect(preview.locator('.legacy-preview')).to_contain_text('<script>window.legacyInjected=true</script>');assert page.evaluate('window.legacyInjected') is None
+        span=preview.locator('p').filter(has_text=re.compile(r'^UTF-8文本 · 字节 \d+–\d+ / \d+$'))
+        first_end=int(re.search(r'字节 0–(\d+) /',span.inner_text()).group(1))
+        preview.get_by_role('button',name='继续读取下一段',exact=True).click();assert page.evaluate('window.legacyInjected') is None
         shot('02-raw-html-text-only');passed('untrusted_original_html_is_segmented_text_and_never_executed')
+        expect(span).to_contain_text(f'字节 {first_end}–')
+        preview.get_by_role('button',name='关闭窗口',exact=True).click()
         for route in ['变量与风险','人工确认','覆盖与诊断','OpenCode 复核']:
             page.get_by_role('link',name=route,exact=True).click();expect(page.get_by_role('heading',name='未恢复可信静态证据',exact=True)).to_be_visible()
             expect(page.get_by_role('button',name='确认无风险',exact=True)).to_have_count(0)
         denied=page.request.post(base+'/api/scans/'+scan.name+'/human',headers={'x-ecra-session':info['token'],'origin':base},data=dict(symbol_id='invented',reviewer='bad',decision='CONFIRMED_SAFE'))
         assert denied.status==400 and '未验证原件' in denied.json()['error']
         passed('all_static_review_routes_and_backend_reject_invented_safety_conclusions')
-        page.get_by_role('link',name='数据与共享',exact=True).click()
-        with page.expect_download() as pending:page.get_by_role('button',name='导出标准完整包',exact=True).click()
+        page.get_by_role('link',name='数据与共享',exact=True).click();page.get_by_role('tab',name='结果交接',exact=True).click()
+        page.get_by_role('button',name='导出标准完整包',exact=True).click()
+        with page.expect_download(timeout=90000) as pending:page.get_by_role('button',name='下载结果包',exact=True).first.click(timeout=90000)
         package=work/'unverified.ecra-report';pending.value.save_as(package)
         viewer=newpage(other_info['url'],other_base);viewer.get_by_role('link',name='数据与共享',exact=True).click()
         viewer.get_by_label('选择 .ecra-report',exact=True).set_input_files(str(package))
-        expect(viewer.get_by_role('status').filter(has_text='导入已提交')).to_be_visible(timeout=120000)
-        viewer.get_by_role('link',name='项目概览',exact=True).click();expect(viewer.get_by_role('heading',name='查看未验证的旧原件',exact=True)).to_be_visible()
+        job=viewer.get_by_role('region',name='导入进度')
+        expect(job.get_by_role('status').filter(has_text='导入完成')).to_be_visible(timeout=120000)
+        job.get_by_role('button',name='打开导入归档',exact=True).click();expect(viewer.get_by_role('heading',name='查看未验证的旧原件',exact=True)).to_be_visible()
         imported=other/'scans'/scan.name;other_provider=EvidenceProvider(imported/'scan.db');assert other_provider.roots()==provider.roots()
         for p in (scan/'evidence').iterdir():assert (imported/'evidence'/p.name).read_bytes()==p.read_bytes()
         shot('03-independent-viewer-after-standard-package',viewer)
         passed('standard_package_roundtrip_to_independent_real_service_preserves_every_original_and_unverified_status')
+        page.get_by_role('tab',name='旧结果迁移',exact=True).click()
         migration=page.get_by_role('region',name='旧结果只读迁移',exact=True)
         migration.get_by_label('旧结果目录（绝对路径）',exact=True).fill(str(source));migration.get_by_label('旧记录中的原工程目录',exact=True).fill(root)
         migration.get_by_role('checkbox',name='证据不全时只保存原文件',exact=False).check()
