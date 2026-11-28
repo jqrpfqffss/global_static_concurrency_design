@@ -72,6 +72,7 @@ def main():
                 btn('检查并扫描').click()
             assert created.value.ok
             expect(btn('打开扫描结果')).to_be_visible(timeout=240000)
+            expect(page.locator('.task-detail > h3')).to_contain_text('扫描已发布',timeout=60000)
             scan=next(t for t in api('/tasks')['items'] if t['mode']=='scan');details=api('/tasks/'+scan['id'])
             assert scan['published'] and scan['state']=='COMPLETE' and details['budget_bytes']==8*2**30
             db=data/'scans'/scan['scan_id']/'scan.db';reader=EvidenceProvider(db);reader.validate(deep=True)

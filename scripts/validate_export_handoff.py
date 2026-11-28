@@ -47,6 +47,35 @@ def main():
             page.get_by_role('link',name=name,exact=True).click()
         def button(name):
             return page.get_by_role('button',name=name,exact=True)
+        def upload_full_and_verify(api):
+            previous = {job['id'] for job in api('/import-jobs')['items']}
+            page.locator('input[accept=".ecra-report"]').set_input_files(package)
+            started = last_change = time.monotonic()
+            last = None
+            trace = []
+            result.setdefault('full_imports', []).append(trace)
+            while True:
+                jobs = [job for job in api('/import-jobs')['items'] if job['id'] not in previous]
+                if len(jobs) > 1:
+                    raise AssertionError('A single upload started more than one import job')
+                now = time.monotonic()
+                if jobs:
+                    job = jobs[0]
+                    progress = (job['state'], job['stage'], job.get('completed'), job.get('elapsed_seconds'))
+                    if progress != last:
+                        last_change, last = now, progress
+                    if not trace or (job['state'], job['stage']) != (trace[-1]['state'], trace[-1]['stage']):
+                        trace.append({k: job.get(k) for k in ('id', 'state', 'stage', 'elapsed_seconds', 'message')})
+                        save()
+                    if job['state'] == 'COMPLETE':
+                        return job
+                    if job['state'] in ('FAILED', 'INTERRUPTED', 'CANCELLED'):
+                        raise AssertionError('Full report did not import: ' + str(job.get('error')))
+                elif now - started > 30:
+                    raise AssertionError('Studio did not register the uploaded report')
+                if now - last_change > 180 or now - started > 1200:
+                    raise TimeoutError(f'Full report import stalled or exceeded its budget: {last}')
+                page.wait_for_timeout(1000)
         def select_variable():
             link('变量与风险')
             page.get_by_label('查找变量、文件或规范身份',exact=True).fill('g_counter')
@@ -57,7 +86,7 @@ def main():
             with studio(engine,data,evidence) as (url,api):
                 page.goto(url)
                 link('数据与共享')
-                page.locator('input[accept=".ecra-report"]').set_input_files(package)
+                upload_full_and_verify(api)
                 button('打开导入归档').first.click(timeout=90000)
                 scan=next((data/'scans').glob('*/scan.db'))
                 human=scan.parent/'reviews.db'
@@ -106,7 +135,7 @@ def main():
                 expect(page.get_by_text('人工确认已合并',exact=True).first).to_be_visible(timeout=90000)
                 assert events(human)==old_events and sha(scan)==static
                 passed('下载真实确认增量，再次导入时无重复事件或静态更改')
-                page.locator('input[accept=".ecra-report"]').set_input_files(package)
+                upload_full_and_verify(api)
                 expect(page.get_by_text(re.compile('结果包数据库字节摘要已核对')).first).to_be_visible(timeout=90000)
                 assert events(human)==old_events and len(list((data/'scans').glob('*/scan.db')))==1
                 passed('重复导入完整包保留新旧记录，维持单个归档')

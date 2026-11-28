@@ -14,10 +14,6 @@ import traceback
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-from ecra.report_package import import_report, sha256
-from ecra.scan_store import EvidenceProvider
-from ecra.studio.coverage import CoverageService
 
 
 def main():
@@ -27,6 +23,10 @@ def main():
     parser.add_argument('--engine', type=Path, default=ROOT)
     parser.add_argument('--python', type=Path, default=Path(sys.executable))
     args = parser.parse_args()
+    sys.path.insert(0, str(args.engine.resolve()))
+    from ecra.report_package import import_report, sha256
+    from ecra.scan_store import EvidenceProvider
+    from ecra.studio.coverage import CoverageService
     work, output = args.work.resolve(), args.evidence.resolve()
     work.mkdir(parents=True, exist_ok=False); output.mkdir(parents=True, exist_ok=False)
     imported = import_report(args.package.resolve(), work/'data')

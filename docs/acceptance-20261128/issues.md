@@ -1,0 +1,59 @@
+# 问题、修复与限制清理
+
+本次全部测试使用独立数据。原工作区的有效批次和复核库仅作只读参考。本表的证据名均相对于本轮 evidence 目录，完整执行状态见验收矩阵。包内逐文件清单、构建日志、用户执行记录和源码对照属于不同的证据。
+
+## 问题闭环
+
+|编号|现象与复现|根因与实际影响|修改文件与行为差异|修复前证据|修复后与关联回归|
+|---|---|---|---|---|---|
+|I01|将打包目录指向含同名旧包或解压目录的位置，打包立即退出。旧实现还将暂存、自检目录与用户选择的交付位置混用|失败依据是目录和名称，无法判断已有内容是否与本次任务有关；重打包需要用户不断另选目录|build_portable.ps1、scripts/publish_portable.py、scripts/portable_common.ps1。每次在私有目录构建，两次真实验收后在目标卷暂存、复核 SHA 并发布。碰到同名保留旧内容，报告新名称；可仅交付 ZIP|before-pack-existing.log|publication-tests.xml 同名、故障和保留原配置；完整产物对应正式打包收据|
+|I02|从 Studio 保存配置后立即扫描，同一工程同一目标却报告“重新配置的 CMake 目标或选择依据与原检查点不同”|冷配置会执行编译器探测，已有缓存的配置跳过这批模块，生成的构建图元数据也不同。目标、编译闭包、真实源码及参数没有变化|ecra/build_target_checkpoint.py 和调用它的 CMake 流程。记住第一次配置的缓存条件，重验输入后使用带所有权的 ECRA 构建目录重现冷配置。真实更改仍使当前任务失败。首次预检查接续正式扫描可能多一次冷配置|ui-A01、target-repro、target-ninja、target-make|fixed-ninja、fixed-make、ui-A04/receipt.json；tests/test_object_firmware_target.py 在 Ninja 和 MinGW 对照两个 TU，另行更改源码确认拒绝|
+|I03|在数据与共享页导出，任务已完成，原界面只能打开默认目录|已有受控下载接口，进度组件没有调用。用户无法从该界面把结果直接交付到选择的位置|studio/src/ExportProgress.vue、studio/src/api.ts 与随包前端。可下载完整包或确认增量；支持 File System Access 的浏览器另外提供系统“另存为…”。使用已有的一次性下载授权，原归档保留|ui-A03|ui-A04 使用真实下载将完整包保存至 C 盘并核对 SQLite；handoff1 成功完成增量下载、导入、撤销及重复导入|
+|I04|源码或工具位于系统盘，或中文工具根没有可用的 ASCII 短名，合法数据路径因盘符、字符或固定长度被预先拒绝|盘符和别名拼写不能证明目录不可写，也不能证明项目路径与工具数据相互隔离|ecra/workspace.py、ecra/portable.py。保留真实工具根、受控写入范围、链接目标及文件归属校验，在系统实际提供的路径上执行操作|源码基线 c0723f5 对应文件、短名探测|unicode-real-make.log、unicode-real-make-exit.txt，同一中文带空格工具根真实 MinGW 与 ARM/Clang 流程；C 盘导出见 ui-A04。原生 Windows 11、全部长度不作外推|
+|I05|CLI 明确指定 init 配置保存路径时被要求位于工具数据区；显式选择数据根时，不生效的旧环境值仍可能阻止启动|显式用户交付文件与工具内部受管数据共用规则，解析优先级先校验了非活动输入|ecra/cli.py、ecra/studio_preferences.py。配置导出目标按用户选择排他创建，已有文件原样保留。只对当次实际选择的数据根执行完整校验|基线源码与回归断言|cli-init-external.json、cli-init-preserve.log、tests/test_studio_preferences.py|
+|I06|正式打包的未压缩验收中，原生与固件编译、完整静态扫描成功，首次 Git 差异失败。另有测试 Git 进程因缺少空的凭据 reset 值报告 128|独立仓库检查仅凭 GIT_CONFIG_COUNT 存在就拒绝。启动方确实注入 credential.* 和 http.*，均仅用于网络；Windows 子进程还可能丢失空环境值|ecra/git_diff.py、ecra/independent_git.py、ecra/working_snapshot.py。仅当整组都是 HTTP/credential 配置或条目数为零时，从本地 Git 子进程中去除该组。含仓库、外部对象、过滤器或其他语义配置时继续检查。宿主环境和普通 Git 配置保留|final-build.log、首个包 qa/uncompressed/Git 差异 fixture-logs/diff-first.log、fix-regressions.log|git-qa-repro-logs、git-checks.xml。新测试真实镜像、fsck、标签、无 alternates，并用混合危险配置验证仍拒绝|
+|I07|成功重打包仍保留多套仅供校验的完整工具链；历史 UI 验收截图被当作发行文档递归复制|打包暂存没有成功后的释放步骤，技术文档与历史测试子目录共用整树复制|build_portable.ps1、scripts/cleanup_portable_stage.py。保留收据和 QA 日志；成功后仅释放本次唯一暂存下的三套重复二进制、候选 ZIP 和临时目录。需要完整现场可用 -KeepBuildWork。技术文档与使用说明保留，历史截图留在源码侧|第一轮暂存 qa/test-tool、zip-check 的物理布局|publication-tests.xml 用真实 NTFS junction 验证外部固件、已交付 ZIP 和证据均保留|
+|I08|历史自动化第二次设置同一复核配置返回 HTTP 409；部分界面脚本在启动前失败|复核控制器没有读取当前配置 revision。另一些控制器把含凭据的 session-file 写在工作数据区之外，或指定与实际执行代码不一致的假 Portable 根|修正测试控制器的版本、会话位置、运行根、已派发任务所有权；保持生产并发写保护和凭据边界|local-model-64k-run.log、ui-context.log、ui-missing.log、ui-missing2.log|local-model-64k 后续真实调用进入任务；相应 UI 单列收据，档案和成功模型结论需独立核对|
+|I09|迁移旧版 direct/target_ref 配置时，用户需要重新输入已有基准|固定版本模式的校验读取新字段，未转换能唯一确定的新旧对应关系。merge_base 等不同语义不能直接推断|配置加载层把旧 direct 的目标转换为实际固定引用，保留 YAML 原文、注释和高级字段，存在歧义时定位原字段。提交 d42b1bc|legacy-direct.xml 中保留旧型输入；旧版加载行为来自基线实现|legacy-direct.xml、ui-context8/acceptance.json。真实保存后重开和旧配置备份可读|
+|I10|Windows PowerShell 5.1 在中文资源路径验证 ARM 工具时读出乱码，合法 ELF 产物和库路径被判缺失|GNU Arm 的路径响应采用 Windows 当前代码页，另一些工具使用 UTF-8。原统一解码使路径指向不存在的文件|scripts/portable_common.ps1 按实际工具解码路径，同时检查退出码和诊断。没有扩大允许缺项的范围。提交 d42b1bc|native-path-experiments.py 和同轮探测日志|d42-repo-release.log、r4-offline.log 中的 cc1、collect2 和目标库实测|
+|I11|将整套 Portable 移至中文根后，GCC 驱动存在却找不到同包 cc1/cc1plus|同一工具树的 bin 目录与父目录被映射成互不关联的别名，驱动相对查找 libexec 和标准库时走错位置|ecra/portable.py 优先沿用经核实的整个工具树目录映射，准确校验其物理目标。紧凑构建目录仍使用自己的稳定映射。提交 cf0e9ef|probe-arm-layout.py、native-cmake-bundle-clean.log|tool-layout2.xml、arm-same-checkpoint.py 及对应 ARM 对照。目标产物逐字节一致，原有失败任务可在原数据位置继续|
+|I12|真实中文安装根上，CMake 3.29.6 的路径转换在编译器探测阶段崩溃，换成同系列 3.31.12 仍可复现|用纯 CMake 路径转换最小化，复现为 Windows 进程状态 0xc0000409。仅改变项目目录拼写不能解决相同输入|ecra/portable.py、预检查与打包清单对非 ASCII 工具根统一选择随包上游 CMake 4.3.3，ASCII 工具根继续使用 3.29.6。上游归档按 SHA 和运行能力验证。额外发行依赖使包体增大。提交 65229a5|cmake-pure-paths.json、vendor-cmake-4.3.3/pure.log|vendor-cmake-4.3.3/results.json 记录实际配置、ARM 编译链接。最终包的实际使用结果按 ZIP 身份单列|
+|I13|较深数据目录中的固定提交工作树在 worktree add 报内部 Git 目录过长，中途退出后原数据槽难以恢复|Git 的内部路径缓冲区与 Windows 能实际打开的路径不一致。原创建状态只允许新建或完全就绪|ecra/independent_git.py 在特定原生失败后验证仓库及目标父目录别名，重新核对 HEAD、common-dir、管理目录、对象库与空 Hooks。仅接续属于同一项目和提交的创建收据，OS 锁保护并行创建。提交 65229a5|deep-git-probe.py、原试验工作区的 diff-first.log|deep-git-engine.xml、deep 固定差异 复测-acceptance.json 的首次与重复 Diff。不同输入和已有未知数据保留|
+|I14|未压缩包的 PE 闭合检查把 CMake GUI 的三个系统 DLL 判成缺失，导致正式发布失败|清单遗漏 Windows 实际提供的 d3d12.dll、dwrite.dll、icuuc.dll。真实依赖校验已解析出缺项名|scripts/validate_portable.py 仅补入这三个系统库，保留其余架构、导入项和再分发库检查。提交 d858109|r2-short-formal.log、r2-deep-formal.log，原有效 ZIP 的摘要不变|cmake-system-dependencies.json 记录本机系统路径、签名、摘要。cmake4-pe-verified.json 解析 429 个 PE 文件|
+|I15|工作区全量扫描的克隆在深路径中同样遭遇 Git 内部缓冲区限制。给源和目标都使用目录别名仍然失败|fetch-pack 向 index-pack 传递解析后的物理仓库路径，故障与固定提交的 worktree add 不同|ecra/working_snapshot.py 在该原生错误且目标未占用时，使用当前工具数据区的短物理暂存目录执行相同的 --no-local、--no-hardlinks 克隆。验证完整性和无外部对象引用后原子移回，之后校验索引、HEAD 和所有输入字节。提交 84df293|deep-real-cmake-git.log、working-clone-folders.json，三种别名组合的真实失败|working-clone-native-options.json、working-fix-git.xml、native-working-compact-repair.log。原有选项、暂存内容、独立副本保证和源端文件均按回归用例核对|
+|I16|两个发布者同时向同一目录发布，分别选择仅 ZIP 和目录加 ZIP，结果同名目录显示第二个构建、ZIP 却来自第一个构建，第二次发布报 WinError 183|两种模式使用不同文件声明名称，分别确认名称可用后都能占用同一基本名称。普通串行测试无法覆盖竞态|scripts/publish_portable.py 为全部模式使用同一排他名称声明，持有期间再次检查名称，并逐个发布真实已校验的文件。Windows 自动释放退出进程的占用。最后改名失败会收回本次临时收据。tests/test_portable_build.py 增加对应回归。提交 fac58e7|publish-order-r4.json。两个可辨识的真实 ZIP，只控制操作交错的时机|publish-order-r5.json，两个发布者各自成功、目录与对应 ZIP 的身份一致。r5-publication.xml 的 5 项用例均通过，包括最终改名故障与旧包保护|
+|I17|已生成两份有完整配置的原生 ARM 归档，首次进入多核合并界面时列表长时间仍为空，收起再打开才能选择|读取候选的代码共用整页 busy 状态。进入数据与共享时后台存在其他读取，首次点击打开面板被跳过；没有自动接续。诊断真实 history 返回 2 项且配置散列有效|studio/src/MulticoreCenter.vue 为候选目录读取记录独立的进行中状态，展示读取反馈。再次打开无条目的目录时读取当前第一页。归档、ELF、共享地址、发布和人工记录的校验仍在|linked-cores-source-a/receipt.json、linked-choices.log。两份真实链接 ELF 均在 0x38000000 布置 4 字节对象|修复后完整扫描、合并及重开收据在 linked-cores-source-c/receipt.json、linked-cores-source-r7/receipt.json；两份实际 ELF 和原归档哈希在关闭重开后不变|
+|I18|在界面选定真实 H745 的 CM7 和 CM4 原生批次与 ELF，两个原批次各有私有变量，合并时却用第一个核心的 scope 重新取数，可能丢掉另一侧私有成员或因工具当前目录找不到固件而失败|多核组装复用单核提取的后处理，默认以工具启动目录为项目根、重读当前源文件和预处理，且重复应用单核范围。历史归档只授权使用当时的固定证据|ecra/multicore.py、ecra/missing_source.py 及抽取/分类共用的归档路径。合并从所选原始归档恢复每个核心的作用域、函数身份和失败证据，失去依据的位置保留未知。原生独立单核扫描仍读取其真实输入。提交 ae0386c|linked-cores-source-b/receipt.json、linked-choices.log、tests/test_multicore_publication.py|linked-cores-source-c/receipt.json、linked-cores-source-r7/receipt.json。两个 Cortex-M 的共享字为 0x38000000 / 4 字节，last_cm7 和 last_cm4 各自保留；linked-retry-r6/receipt.json 记录失败任务原位重试及两个未更改的原始数据库 SHA|
+|I19|在旧归档中保留两个失败的同名编译变体，缺少可区分的 TU 编号。其中只有一个变体的预处理成功；合并后检查 mailbox，被错误排除|把 (source_file,tu_id) 当成唯一键的字典覆盖了先前记录。最后一份成功的标识符集同时被用作多个变体的证据，可能将不确定的共享访问漏报|ecra/missing_source.py、ecra/multicore.py。按已有标识分组保留该组全部证据。无法一一对应的成功证据也要额外保存不可确定项；完整且唯一的映射仍可明确排除无关对象。提交 dab003b|legacy-gap-before.xml 和 legacy-gap-before.log，使用 R6 的冻结源码实测|legacy-gap-after.xml 三项，multicore-r7-complete.xml 25 项及 14 个子用例；linked-cores-source-r7/receipt.json 双核真实构建、合并、重开。对该旧格式降低确信程度，保留用户判断所需证据|
+|I20|扫描任务页中已选择手动预算并输入 9 GiB，第一条真实任务详情随后返回，面板自行合拢，输入不可见|TaskCenter.vue 将原生 details 的 open 与异步 detail 反向绑定。用户在读取期间已开始编辑，响应抵达仍强制改变展开状态|只按进入页面时已有的任务焦点决定初始展开状态。之后保留原生展开或合拢；预算范围、执行门禁和实际资源策略保留。重编译前端及随包静态资源。提交 5dec611|task-form-source-a.log、budget-observe-old-b/receipt.json 和前后截图，使用真实响应仅控制返回时机|budget-observe-fixed-b/receipt.json 前后 9 GiB 仍可见；task-form-source-d/receipt.json 实际以 8 GiB 运行并检查两项变量、诊断包、服务重开，npm run build 成功|
+
+Git 组合回归的 `git-checks.xml` 同时包含 4 个早期失败。对应三个真实目标测试和一个时钟比较测试分别重跑通过，以 `target-fastdisk.xml` 和 `clock-stable.xml` 为准。CMake 4.3.3 的来源及 Windows ICU 的系统归属可在上游核对。[Kitware CMake 4.3.3](https://github.com/Kitware/CMake/releases/tag/v4.3.3) · [Microsoft Windows ICU](https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu-)
+
+## 限制清理与可用性整改
+
+|原限制或现象|阻碍的场景|实际保护目标|处理方式|用户现在怎样操作|实测证据|
+|---|---|---|---|---|---|
+|发布目录必须避开已存在的发布名称|发布到团队共享的同一目录，保留上一版|防止覆盖唯一旧包和无关文件|移除目录级拒绝，按本次交付文件精确发布|重复指定同一 -OutputDir，取终端打印的实际新文件名|I01、publication-tests.xml|
+|用交付目录存放打包临时文件和 QA|跨盘、仓内输出和普通文件夹使用|避免递归把自身、历史、缓存打入包|源码下唯一暂存与目标卷的原子发布分开；完整发行目录、ZIP 和其收据从资源递归复制中剔除|按需指定 -OutputDir，默认 dist；-ZipOnly 只带走 ZIP 和收据|I01、I07、两套正式打包日志|
+|把系统盘、非 ASCII 别名或路径长度当作统一禁用条件|工具放在 C 盘或中文路径|保证受控数据在工具下，底层编译器实际可用|按实际根、链接、真实读写及编译验证；编译工具优先使用可用短路径或独立别名|整套解压至可写目录，固件路径可单独选择|I04，unicode-real-make.log|
+|用户配置文件也强制落在工具 workspace|按已有目录组织 YAML|避免无意覆盖原文件|明确的 init 输出采用排他创建，临时数据和默认数据根继续独立|给 init 传 --config 指向期望的文件|I05，cli-init-external.json|
+|过期的非活动 ECRA_DATA_ROOT 仍被校验|移动后显式指定一个有效的数据根|实际使用的根要可写、不能嵌套或混入源码|按优先级只校验本次生效值|以 --data-root 选择当前工具的数据根|I05，tests/test_studio_preferences.py|
+|冷、热 CMake 配置按同一形式指纹比较|正常预检查后直接开始|输入闭包、目标、编译器及构建图真实稳定|重现原配置条件，重新验证；用户无须手动删缓存|自动识别单一固件目标；真实多候选时再显式选择|I02，ui-A04、fixed-make、fixed-ninja|
+|本地差异扫描拒绝网络凭据配置|从配置了联网凭据的终端启动，静态 Git 差异被阻断|确保独立镜像、对象和工作树不被定向至原库|仅移除不参与本地读取的网络选项；不修改用户 Git 设置|按相同方式启动即可|I06，git-qa-repro-logs|
+|导出结束只能打开默认目录|直接保存到任意盘、本地交付|保护服务端归档与会话授权|标准下载与显式另存为使用受控下载票据|数据与共享 → 导出 → 下载结果包或另存为|I03，ui-A04、handoff1|
+|旧字段可无歧义转换仍被拒绝|复制历史配置后启动|保留原先指定的基准|direct 自动迁移，歧义时指出对应字段|导入已有 YAML，保存前可看原文|I09、legacy-direct.xml、ui-context8|
+|工具驱动和资源必须靠同一种路径编码|非 ASCII 工具根及合法工程路径|找到同版解释器、前端、库与头文件|按工具解码，保留整个工具树的相对定位，非 ASCII 安装选择已验证的随包 CMake|保持原有目录与盘符，直接运行正式入口|I10–I12，中文 ARM 配置、链接、提取日志|
+|Git 层沿用操作系统目录类别作为失败终点|深目录固定提交与工作区全量|保持相同提交、索引、未提交文件及独立对象库|根据失败的原生操作分别使用验证后的别名或同卷短物理暂存|原位置重试，真实输入变化时按提示重新扫描|I13、I15，两个独立 Git 路径的收据|
+|仅凭创建中状态拒绝再次创建|进程异常退出后就地重试|避免接管其他工作树及用户修改|核实状态、项目、提交、注册和清洁度，OS 锁释放后仅接续可证的私有树|返回任务页校验输入并重试|deep-git-engine.xml、ssdui-crash-a/acceptance.json|
+|把宿主已提供的系统 DLL 当成应随包分发的资产|包已完整却不能发布|排除缺少再分发运行库的残包|精确加入实机验证的系统库名，继续检查每一个包内 PE|按正常打包参数执行|I14，cmake4-pe-verified.json|
+|不同打包模式同时提交到同一目录可能需要操作者手工辨别版本|同一交付目录的并发发布|每套目录、ZIP、收据身份一致，旧包保留|统一占用最终名称，冲突时自动选择新名称|不同任务可以传入同一个输出目录，按实际输出名称交付|I16、publish-order-r4.json、publish-order-r5.json、r5-publication.xml|
+|首次打开多核输入有时还要关闭并重开|进入页面后立即选择已有核心归档|只提交有确切归档及链接证据的核心|首次候选读取独立于整页后台活动，实际读取时显示进度|打开多核合并后直接选择核心批次和 ELF|I17、linked-choices.log、双核心链接与合并收据|
+
+|多核归档合并依赖旧固件路径和第一个核心的范围|固件移动、在另一目录查看，或合并具有不同宏和私有符号的两个核心|合并必须有原始事实、核心身份和实际 ELF 地址证据|按每个归档的真实范围与原始证据组合，缺失证据继续显示未知；失败任务可用同一批原输入重试|选择各自的原生归档和 ELF 后合并；原始输入仍能单独查看|I18、I19，linked-cores-source-r7、linked-retry-r6、legacy-gap-after.xml|
+|后台首次读取强制收起资源表单|输入预算过程中无法继续填写|根据是否有任务选择合适的初始布局|将首次布局与用户主动展开、合拢分开，保留用户当前选择|打开资源预算填写即可，状态刷新持续显示当前稿|I20，budget-observe-fixed-b、task-form-source-d|
+## 仍需的约束
+
+- 日常受控写入须属于当前工具的数据根。真实软链接、Junction、数据库归属错误或与固件重叠可能导致写入原项目或清理另一任务，仍按对象检查。用户明确选择的导出或 ZIP 单独处理。
+- 仅在全部 TU 入账、输入闭包和所有权可证时复用检查点。源代码、编译参数、生成器和动态时钟语义变化需要重新取证。真正不同的同名 static 仍保留独立身份。
+- 迁移合并用户数据需要核对内容哈希、SQLite 及历史归属。批次损坏、差异缺少基准对象、复核证据无效会分别失败。外部 OPENCODE_DB 使用用户指定路径；没有配置模型时可使用独立静态扫描与本地报告。
+- 真实技术失败不计作模型结论；未能证明私有仓库独立时给出阻断原因。缺少父提交的浅仓库、未物化的对象或影响工作树身份的有效覆盖仍须补足所需输入。
