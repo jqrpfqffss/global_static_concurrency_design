@@ -8,6 +8,8 @@ import { createTask, taskCreationPending } from './taskLaunch'
 const emit=defineEmits<{open:[scanId:string],focus:[taskId:string],resultsChanged:[scanId:string]}>()
 const resourcesOpen=ref(false)
 const props=defineProps<{focusTask?:string,lastTask?:string,launchDisabled?:boolean}>()
+// After mounting, the user controls this native disclosure while task details arrive.
+const budgetInitiallyOpen=!props.focusTask&&!props.lastTask
 const profiles=ref<any[]>([]), tasks=ref<any[]>([]), selected=ref(''), profile=ref(''), detail=ref<any>(null)
 const resourcePreset=ref('auto'),peakGib=ref(16),workers=ref(4)
 const error=ref(''), pollError=ref(''), notice=ref(''), busy=ref(false), logOffset=ref(0), search=ref('')
@@ -106,7 +108,7 @@ onUnmounted(()=>{document.removeEventListener('visibilitychange',visible);mounte
   <h1>扫描任务中心</h1>
   <div v-if="error" class="banner error" role="alert">{{error}}</div><div v-if="notice" class="banner" role="status">{{notice}}</div>
   <div v-if="pollError" class="banner warning" role="alert"><strong>任务状态暂时无法读取，正在重试；保留上次真实详情。</strong><details><summary>查看读取失败原因</summary>{{pollError}}</details></div>
-  <section class="panel task-controls"><details :open="!detail"><summary>扫描配置与资源预算 · {{currentProfile ? (currentProfile.name||'未命名配置')+' · '+currentProfile.project_root+' · '+currentProfile.id.slice(0,8) : '尚未选择工程'}}</summary><label>工程与构建配置<select v-model="profile" aria-label="扫描工程配置" :disabled="busy||active"><option v-for="p in profiles" :value="p.id">{{p.name||'未命名配置'}} · {{p.project_root}} · {{p.id.slice(0,8)}}</option></select></label>
+  <section class="panel task-controls"><details :open="budgetInitiallyOpen"><summary>扫描配置与资源预算 · {{currentProfile ? (currentProfile.name||'未命名配置')+' · '+currentProfile.project_root+' · '+currentProfile.id.slice(0,8) : '尚未选择工程'}}</summary><label>工程与构建配置<select v-model="profile" aria-label="扫描工程配置" :disabled="busy||active"><option v-for="p in profiles" :value="p.id">{{p.name||'未命名配置'}} · {{p.project_root}} · {{p.id.slice(0,8)}}</option></select></label>
     <div class="resource-settings"><label>资源预设<select aria-label="资源预设" v-model="resourcePreset" :disabled="busy||active"><option value="auto">自动</option><option value="low">低内存</option><option value="high">高性能</option><option value="manual">手动预算</option></select></label><label v-if="resourcePreset==='manual'">进程树峰值提交预算（GiB）<input type="number" min="2" max="64" v-model.number="peakGib" :disabled="busy||active"></label><label>最大 TU 并行数<input type="number" min="1" max="8" v-model.number="workers" :disabled="busy||active||resourcePreset==='low'"></label></div></details><button class="primary" :disabled="busy||active||launchDisabled||taskCreationPending||!profile" @click="start">检查并扫描</button><p v-if="active" class="muted">共享扫描预算正在使用，请等待当前任务完成或安全停止。</p><p v-if="!profiles.length">请先在“工程配置”保存真实构建配置。</p>
     <details v-if="detail?.review_materials?.status==='FROZEN'" class="task-boundary"><summary>本任务实际使用的复核资料</summary><p v-for="(item,name) in detail.review_materials.documents">{{name}} · 来源 {{item.origin||'空背景'}} · {{item.bytes}} 字节 · SHA-256 {{item.sha256}}</p></details><details class="task-boundary"><summary>构建检查、数据位置与预算说明</summary><p>输出保存在当前独立数据根。开始后先检查真实构建、全部TU编译输入，通过后才提取事实；失败保留外部诊断和上次有效结果。自动默认软目标 12 GiB、峰值提交预算 16 GiB；低内存采用 6/8 GiB。接近阈值降低后续TU并行并请求安全停止，同一数据根共享一个扫描预算。目标能否满足须由真实工程测量。</p></details>
   </section>
