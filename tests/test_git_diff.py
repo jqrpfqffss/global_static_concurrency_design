@@ -285,6 +285,32 @@ class GitIntegrationTests(unittest.TestCase):
             self.fail(output.getvalue())
         return read_json(self.out/'reports/global_static_concurrency.json')
 
+    def test_legacy_direct_references_are_losslessly_read_and_edited(self):
+        import yaml
+        from ecra.studio.profile_forms import form_state, merge_form
+        cfg = self.repository()
+        (self.root/'a.c').write_text('int g; void Task(void){g=2;} void ISR(void){g++;}')
+        self.command('commit', '-am', 'change writer')
+        legacy = dict(enabled=True, compare_mode='direct', target_ref='base')
+        cfg['analysis']['git_diff'] = legacy
+        raw = yaml.safe_dump(cfg)
+        opts = settings(legacy)
+        self.assertEqual(opts, settings(dict(enabled=True, base_ref='base', current_ref='HEAD')))
+        self.assertNotEqual(self.command('rev-parse',opts['base_ref']),self.command('rev-parse',opts['current_ref']))
+        self.assertEqual(form_state(raw)['form']['base_ref'],'base')
+        self.assertEqual(merge_form(raw,{})['yaml'],raw)
+        updated = yaml.safe_load(merge_form(raw,dict(base_ref='HEAD'))['yaml'])['analysis']['git_diff']
+        self.assertEqual(settings(updated)['base_ref'],'HEAD')
+        disabled = yaml.safe_load(merge_form(raw,dict(base_ref=''))['yaml'])['analysis']['git_diff']
+        self.assertFalse(disabled['enabled'])
+        self.assertEqual(disabled['base_ref'],'base')
+        write_json(self.root/'.ecra/semantics.yaml', cfg)
+        self.assertEqual(self.scan()['git_diff']['selected_symbol_ids'],['c:@g'])
+        for ambiguous in (dict(target_ref='base'),dict(legacy,compare_mode='merge_base'),
+                          dict(legacy,current_ref='base'),dict(legacy,base_ref='HEAD')):
+            with self.subTest(ambiguous=ambiguous),self.assertRaises(ValueError):
+                settings(ambiguous)
+
     def test_shared_main_focus_filters_html_queue_and_saved_render(self):
         self.repository()
         source = '''int changed,unrelated;

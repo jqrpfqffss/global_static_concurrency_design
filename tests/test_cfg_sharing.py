@@ -35,11 +35,28 @@ def parts(count=20):
 
 
 class CFGSharingTests(unittest.TestCase):
+    def reference_schema(self, facts, original):
+        # None of the graph-sharing fixtures contains a clock consumer. The
+        # newer evidence table must exist, with exactly this independently
+        # known content. Compare every other field against the v21 snapshot.
+        self.assertEqual(facts.pop('dynamic_predefined_inputs'), [])
+        from collections import Counter
+        from ecra.points_to import resolve_linkage
+        occurrences = Counter(f['function_id'] for p in resolve_linkage(copy.deepcopy(original))
+                              for f in p.get('functions', []))
+        for f in facts['functions']:
+            if occurrences[f['function_id']] > 1:
+                # These bodies supply no proof that any argument is unused.
+                self.assertEqual(f.pop('unused_parameters'), [])
+                self.assertIs(f.pop('unused_variadic_tail'), False)
+        return facts
+
     def compare(self, value):
         old = reference.merge(copy.deepcopy(value))
         preserved = encoded(value)
         result = merge(value)
-        self.assertEqual(encoded(result), encoded(old), 'All tables/graph identities/types/field and array order must match')
+        self.assertEqual(encoded(self.reference_schema(copy.deepcopy(result),value)), encoded(old),
+                         'All tables/graph identities/types/field and array order must match')
         self.assertEqual(encoded(value), preserved, 'Input logical evidence cannot change')
         return result
 
@@ -111,6 +128,8 @@ class CFGSharingTests(unittest.TestCase):
                 tracemalloc.stop()
             self.assertEqual(len(facts['control_flow']), 2400)
             self.assertEqual(sum(len(r['nodes']) for r in facts['control_flow']), 24000)
+            if function is merge:
+                self.reference_schema(facts, original)
             hashes.append(hashlib.sha256(encoded(facts).encode()).hexdigest())
             del original, facts
         self.assertEqual(hashes[0], hashes[1])

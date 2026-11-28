@@ -151,7 +151,7 @@ class CaseLibraryTests(unittest.TestCase):
             self.skipTest('PowerShell unavailable')
         import re
         script = (LIBRARY.parents[1] / 'build_portable.ps1').read_text(encoding='utf-8-sig')
-        loop = re.search(r"    foreach \(\$name in @\('semantics.yaml'.*?\n    }", script, re.S)[0]
+        loop = re.search(r"    foreach \(\$name in @\('review_context.md', 'concurrency_cases.md'\)\) \{.*?\n    }", script, re.S)[0]
         package = self.base / '便携 包'
         source = LIBRARY.parents[1]
         def ps_quote(value):
@@ -166,7 +166,8 @@ class CaseLibraryTests(unittest.TestCase):
         subprocess.run([shell, '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
                        check=True, capture_output=True, timeout=30)
         self.assertEqual((package/'concurrency_cases.md').read_bytes(), LIBRARY.read_bytes())
-        self.assertIn("'config/concurrency_cases.md'", script)
+        verifier = (source/'scripts/validate_portable.py').read_text(encoding='utf-8')
+        self.assertIn("'config/concurrency_cases.md'", verifier)
 
     def test_cwd_and_project_differ_from_config_location(self):
         old = Path.cwd()

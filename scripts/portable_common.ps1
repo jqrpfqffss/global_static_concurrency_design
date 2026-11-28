@@ -63,22 +63,28 @@ function Invoke-Checked([string]$Label, [string]$Executable, [string[]]$Argument
     # Windows PS treats native stderr as ErrorRecord. Keep stderr in the log;
     # the native exit code, never the presence of stderr, determines success.
     $previousPreference = $ErrorActionPreference
-    $pythonOutput = [IO.Path]::GetFileName($Executable) -ieq 'python.exe'
+    $binary = [IO.Path]::GetFileName($Executable)
+    $pythonOutput = $binary -ieq 'python.exe'
+    # The pinned GNU Arm 10 Windows driver prints filesystem paths through
+    # the Windows ANSI code page. The bundled MinGW 14 driver prints UTF-8.
+    $nativeEncoding = if ($binary -in @('arm-none-eabi-gcc.exe','arm-none-eabi-g++.exe')) {
+        $codepage = [Microsoft.Win32.Registry]::GetValue(
+            'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Nls\CodePage', 'ACP', $null)
+        [Text.Encoding]::GetEncoding([int]$codepage)
+    } elseif ($pythonOutput -or $binary -in @('gcc.exe','g++.exe','git.exe','cmake.exe','ninja.exe')) {
+        [Text.UTF8Encoding]::new($false)
+    }
     $oldEncoding = [Console]::OutputEncoding
     $oldPythonIO = $env:PYTHONIOENCODING
     try {
         $ErrorActionPreference = 'Continue'
-        if ($pythonOutput) {
-            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-            $env:PYTHONIOENCODING = 'utf-8'
-        }
+        if ($nativeEncoding) { [Console]::OutputEncoding = $nativeEncoding }
+        if ($pythonOutput) { $env:PYTHONIOENCODING = 'utf-8' }
         $result = & $Executable @Arguments 2>&1 | Out-String
         $code = $LASTEXITCODE
     } finally {
-        if ($pythonOutput) {
-            [Console]::OutputEncoding = $oldEncoding
-            $env:PYTHONIOENCODING = $oldPythonIO
-        }
+        if ($nativeEncoding) { [Console]::OutputEncoding = $oldEncoding }
+        if ($pythonOutput) { $env:PYTHONIOENCODING = $oldPythonIO }
         $ErrorActionPreference = $previousPreference
     }
     if ($code -ne 0) { throw "$Label failed (exit $code): $Executable`n$result" }

@@ -163,6 +163,8 @@ def _merge_contexts(document,expected,rows):
 def form_state(raw):
     value=_plain(raw);project=_mapping(value.get('project',{}),'project');analysis=_mapping(value.get('analysis',{}),'analysis')
     cmake=_mapping(analysis.get('cmake',{}),'analysis.cmake');git=_mapping(analysis.get('git_diff',{}),'analysis.git_diff')
+    from ..git_diff import legacy_direct_settings
+    git=legacy_direct_settings(git)
     mode='cmake' if 'cmake' in analysis else 'database'
     def directories(name):
         result=analysis.get(name,[])
@@ -237,6 +239,14 @@ def merge_form(raw,changes):
             if mode!='cmake':raise ValueError('编译数据库模式使用真实数据库参数，不改写CMake字段')
             if key=='toolchain' and not changes[key]:remove(('analysis','cmake',field))
             else:set_value(('analysis','cmake',field),changes[key])
+    old_git=before.get('analysis',{}).get('git_diff',{})
+    if {'base_ref','current_ref'} & changes.keys():
+        from ..git_diff import legacy_direct_settings
+        converted=legacy_direct_settings(old_git)
+        if converted is not old_git:
+            for key in ('target_ref','compare_mode'):
+                if key in old_git:remove(('analysis','git_diff',key))
+            if not changes.get('base_ref'):set_value(('analysis','git_diff','base_ref'),converted['base_ref'])
     if 'base_ref' in changes:
         set_value(('analysis','git_diff','enabled'),bool(changes['base_ref']))
         if changes['base_ref']:set_value(('analysis','git_diff','base_ref'),changes['base_ref'])

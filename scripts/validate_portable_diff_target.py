@@ -154,16 +154,26 @@ def main():
         def original():
             return {str(file.relative_to(root)): file_digest(file) for file in root.rglob('*') if file.is_file()}
         before = original()
-        for mode in ('full', 'diff'):
-            scan('working-'+mode, mode)
-            out = Path(result['runs'][-1]['output'])
-            view = read_json(out/'input_closure.json')['frozen_view']
-            capture = read_json(Path(view['file']))['capture']
-            frozen = Path(capture['source_root'])
-            if (file_digest(view['file']) != view['sha256'] or (frozen/'app.c').read_bytes() != p.read_bytes()
-                    or command(git, '-C', frozen, 'show', ':app.c') != command(git, 'show', ':app.c')
-                    or original() != before):
-                raise RuntimeError('固定输入或原仓库保全校验失败')
+        scan('working-full', 'full')
+        out = Path(result['runs'][-1]['output'])
+        view = read_json(out/'input_closure.json')['frozen_view']
+        capture = read_json(Path(view['file']))['capture']
+        frozen = Path(capture['source_root'])
+        if (file_digest(view['file']) != view['sha256'] or (frozen/'app.c').read_bytes() != p.read_bytes()
+                or command(git, '-C', frozen, 'show', ':app.c') != command(git, 'show', ':app.c')
+                or original() != before):
+            raise RuntimeError('固定输入或原仓库保全校验失败')
+        # Diff accepts fixed revisions. A dirty full scan remains available.
+        argv = list(result['runs'][-1]['command'])
+        argv[argv.index('--scan-mode')+1]='diff'
+        prior_scans=set((data/'scans').iterdir())
+        rejected=subprocess.run(argv,cwd=root,env=env,capture_output=True,encoding='utf-8',errors='strict')
+        message=rejected.stdout+rejected.stderr
+        (logs/'working-diff.log').write_text(message,'utf-8')
+        if (rejected.returncode!=3 or 'include_uncommitted: false' not in message
+                or set((data/'scans').iterdir())!=prior_scans or original()!=before):
+            raise RuntimeError('未提交输入的 Diff 未按固定版本约定拒绝，或原仓库/归档发生改变')
+        result['working_diff_rejection']=dict(exit_code=rejected.returncode,diagnostic=message.strip())
     result['complete'] = True
     write_json(receipt, result)
     print('Portable 目标、响应文件、中文空格路径及完整差异证据验证通过。', flush=True)

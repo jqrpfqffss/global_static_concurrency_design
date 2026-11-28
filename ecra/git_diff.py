@@ -25,7 +25,21 @@ def validate_mode(options):
                          '请明确设置 include_uncommitted: false，或关闭 Diff 使用原全量未提交扫描')
 
 
+def legacy_direct_settings(value):
+    """Translate the old, explicit two-tip comparison without editing its YAML."""
+    if not isinstance(value,dict) or value.get('compare_mode')!='direct' or 'uncertain_impact_policy' in value:
+        return value
+    old_base=value.get('target_ref',DEFAULTS['base_ref'])
+    if ('base_ref' in value and value['base_ref']!=old_base) or value.get('current_ref','HEAD')!='HEAD':
+        raise ValueError('旧版 direct 的 target_ref/HEAD 与新 base_ref/current_ref 冲突；请确认要比较的两个提交')
+    result=dict(value,base_ref=old_base,current_ref='HEAD')
+    result.pop('target_ref',None)
+    result.pop('compare_mode')
+    return result
+
+
 def settings(value):
+    value=legacy_direct_settings(value)
     if isinstance(value, dict) and set(value) & {'target_ref', 'compare_mode', 'uncertain_impact_policy'}:
         raise ValueError('analysis.git_diff 配置已简化：用 base_ref/current_ref 指定直接比较的两个版本；'
                          '删除 target_ref、compare_mode、uncertain_impact_policy。'
