@@ -24,8 +24,8 @@
 
 验证范围、实际入口和未验项目见[131号记录](rearchitecture/131-review-materials-handoff.md)。联网模型未实际验证时不会宣称通过。
 
-![案例库来源与数量](rearchitecture/ui/workspace-v88/case-library.png)
+![案例库的来源选项](assets/studio-v88/case-library.png)
 
-![工程背景编辑](rearchitecture/ui/workspace-v88/project-context.png)
+![工程背景的编辑区](assets/studio-v88/project-context.png)
 
 已运行的旧任务保持原输入。配置好后，请从“复核全部疑似与未知”新建复核；仅重试技术失败不会重跑已有成功项。

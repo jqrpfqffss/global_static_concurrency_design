@@ -533,6 +533,18 @@ class PortableCacheScriptTests(unittest.TestCase):
                                 capture_output=True,timeout=30,env=self.env)
         self.assertEqual(result.returncode,0,result.stdout.decode(errors='replace')+result.stderr.decode(errors='replace'))
 
+    def test_ninja_copy_uses_the_dispatch_executable_without_sibling_user_files(self):
+        source = self.root / '安装 目录'
+        source.mkdir()
+        (source / 'ninja.exe').write_bytes(b'ninja payload')
+        metadata = source / 'user-package-manager.db'
+        metadata.write_bytes(b'private installation metadata')
+        destination = self.root / '发布 目录'
+        self.invoke('Copy-NinjaExecutable ' + self.quoted(source) + ' ' + self.quoted(destination))
+        self.assertEqual([p.name for p in destination.iterdir()], ['ninja.exe'])
+        self.assertEqual((destination / 'ninja.exe').read_bytes(), b'ninja payload')
+        self.assertEqual(metadata.read_bytes(), b'private installation metadata')
+
     def test_cached_file_mutation_is_rejected(self):
         asset = self.root/'asset'
         asset.mkdir()

@@ -51,6 +51,7 @@
     # Other official TLS downloads receive a SHA256 receipt; every later reuse
     # verifies it. Local inputs record their own provenance and full file hashes.
     Sha256 = @{
+        'ninja-win-1.13.2.zip' = '07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65'
         'MinGit-2.56.1-64-bit.zip' = '4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd'
         'python-3.10.9-embed-amd64.zip' = '8712433e84811fb8fcf877beabe12f86cb843c94bb1cac62c43e2d717a87b2ad'
         'cmake-3.29.6-windows-x86_64.zip' = '5c648eac06c33477e510bae14ce1f969e9abb38992b71f245633b182fccb474d'

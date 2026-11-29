@@ -93,9 +93,9 @@ H:\ECRAStudio-build-20261107-studio-v81\ECRA-Portable\ECRA.cmd
 
 修改配置后必须重新保存和检查。历史检查记录只供查阅，不能代替当前配置的检查。
 
-下图是 F030 工程的实际预检查；路径和数量属于测试工程，不应照抄到你的工程：
+下图截取了 F030 工程实际预检查页面的“构建与执行边界”面板。请用自己的工程核对编译输入。
 
-![F030实际构建输入检查](rearchitecture/ui/screenshots/user-workflow-v81/05-native-preflight.png)
+![F030 实际预检查的操作入口](assets/studio-v81/preflight-controls.png)
 
 ## 4. 扫描过程中和结束后应该看什么
 
@@ -116,7 +116,7 @@ H:\ECRAStudio-build-20261107-studio-v81\ECRA-Portable\ECRA.cmd
 
 覆盖页会给出处理建议。例如“执行上下文未恢复”，需要核对调用者、main/中断/任务入口及回调注册；不能把缺失入口当作没有并发访问。
 
-![实际覆盖缺口及处理建议](rearchitecture/ui/screenshots/user-workflow-v81/08-portable-context-guidance.png)
+![实际覆盖缺口及处理建议](assets/studio-v81/coverage-guidance.png)
 
 ## 5. 排查一个变量：固定按这条路线走
 
@@ -132,7 +132,7 @@ H:\ECRAStudio-build-20261107-studio-v81\ECRA-Portable\ECRA.cmd
 
 下面是实际 INAV 归档中的一组关系：`micros()` 属于主循环侧，`SysTick_Handler()` 属于中断侧。它告诉你从哪里开始检查；截图本身不证明每一次访问都会冲突，也不提供硬件实测时序。
 
-![真实main与IRQ关系](rearchitecture/ui/screenshots/user-workflow-v81/10-portable-main-irq.png)
+![真实 main 与 IRQ 关系](assets/studio-v81/main-irq.png)
 
 长列表、证据和源码区域可分别滚动；列表与证据之间的分隔条可调整宽度。工作台中 Ctrl+F 会聚焦变量搜索；Esc 收起当前详情，v81 保留本窗口内的调查草稿。
 

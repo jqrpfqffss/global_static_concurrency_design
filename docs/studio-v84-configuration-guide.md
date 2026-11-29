@@ -22,7 +22,7 @@
 
 未设置的附加项沿用引擎默认；“设置”明确写入，“恢复默认”移除此字段。配置的解析并行数默认用于向导扫描，任务中心可显式覆盖，低内存模式限制为1。
 
-![OpenCode逐项配置](rearchitecture/ui/workspace-v84/opencode-options.png)
+![OpenCode逐项配置](assets/studio-v84/opencode-options.png)
 
 ## 人工确认怎样阅读更舒服
 
@@ -30,7 +30,7 @@
 
 准备记录结论时点击“填写人工确认”，输入确认者和依据，再点击相应决定。收起、切换对象会保留当前窗口的草稿；刷新或关闭前须正式提交。撤销会新增历史事件，原确认仍可在“人工历史”查看。
 
-![收起填写区后的证据阅读](rearchitecture/ui/workspace-v84/review-collapsed.png)
+![收起填写区后的证据阅读](assets/studio-v84/review-collapsed.png)
 
 本轮验收范围与尚待验证项见 [129号记录](rearchitecture/129-configuration-and-review-usability.md)。
 

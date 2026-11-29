@@ -304,6 +304,13 @@ function Get-TreeHashes([string]$Directory) {
     return $result
 }
 
+function Copy-NinjaExecutable([string]$From, [string]$To) {
+    # The Windows distribution contains ninja.exe. Its install directory may
+    # also belong to a package manager or contain other user files.
+    [IO.Directory]::CreateDirectory($To) | Out-Null
+    Copy-Item -LiteralPath (Join-Path $From 'ninja.exe') -Destination (Join-Path $To 'ninja.exe')
+}
+
 function Assert-TreeReceipt([string]$Directory) {
     $file = Join-Path $Directory '.portable-receipt.json'
     if (-not (Test-Path -LiteralPath $file)) { throw "Unverified extracted cache: $Directory. Reimport with explicit -...Source." }
@@ -361,7 +368,8 @@ function Resolve-Asset([string]$Kind, [string]$Source, [string]$ArchiveName) {
         }
         $actual = Assert-Asset $Kind $root
         if ($Kind -eq 'git' -and $actual -ne "git version $tag") { throw "Expected git version $tag for default cache, got $actual. Use build_portable.ps1 -GitSource for an explicit distribution." }
-        Copy-DirectoryContents $root $replacement
+        if ($Kind -eq 'ninja') { Copy-NinjaExecutable $root $replacement }
+        else { Copy-DirectoryContents $root $replacement }
         $null = Assert-Asset $Kind $replacement
         $receipt = @{ source = $path; archive_sha256 = $hash; version = ($actual -split "`r?`n")[0]; files = (Get-TreeHashes $replacement) }
         $receipt | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $replacement '.portable-receipt.json') -Encoding UTF8

@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import traceback
+from urllib.parse import unquote, urlsplit
 
 
 def sha256(path):
@@ -32,6 +33,21 @@ def file_hashes(bundle):
              for p in (top.rglob('*') if top.is_dir() else (top,)))
     return {p.relative_to(bundle).as_posix(): sha256(p) for p in sorted(files)
             if p.is_file() and p.name != 'FILES.sha256.json' and '__pycache__' not in p.parts}
+
+
+def verify_user_guide_links(bundle):
+    docs = bundle / 'docs'
+    guides = [bundle / 'STUDIO-GUIDE.md', docs / 'one-command-tutorial.md',
+              docs / 'rearchitecture/portable-and-user-guide.md', *docs.glob('studio-*.md'),
+              docs / 'fixes/stm32f4-cmake-build-target-fix.md', docs / 'fixes/cmake-auto-firmware-target.md']
+    for guide in guides:
+        for raw in re.findall(r'\[[^\]\n]+\]\(([^)\n]+)\)', guide.read_text(encoding='utf-8-sig')):
+            link = urlsplit(raw.strip('<>'))
+            if link.scheme or link.netloc or not link.path:
+                continue
+            target = (guide.parent / unquote(link.path)).resolve()
+            if not target.is_relative_to(bundle) or not target.exists():
+                raise ValueError(f'Missing release document or illustration in {guide.name}: {raw}')
 
 
 def verify_wheel_entrypoint(command, interpreter, distribution):
@@ -528,6 +544,10 @@ SECTIONS { .isr_vector : { KEEP(*(.isr_vector)) } > FLASH
                          'tools/arm-gcc/bin/arm-none-eabi-gcc.exe'):
                 if not (self.bundle/name).is_file():
                     raise ValueError(f'Required deliverable missing: {name}')
+            verify_user_guide_links(self.bundle)
+            ninja_files = {p.relative_to(self.bundle/'tools/ninja').as_posix() for p in (self.bundle/'tools/ninja').rglob('*') if p.is_file()}
+            if ninja_files != {'ninja.exe', 'COPYING.txt'}:
+                raise ValueError(f'Unexpected contents of the locked Windows Ninja distribution: {sorted(ninja_files)}')
             forbidden = {'opencode.exe','opencode.cmd','opencode.ps1','node.exe','npm.cmd'}
             for file in self.bundle.rglob('*'):
                 if file.is_file() and file.name.lower() in forbidden:

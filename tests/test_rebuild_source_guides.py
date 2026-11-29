@@ -1,11 +1,24 @@
 """Keep the firmware target instructions reachable in an exported source kit."""
 from pathlib import Path
+import re
 import unittest
 
 from scripts.export_rebuild_source import included
 
 
 class RebuildSourceGuidesTest(unittest.TestCase):
+    def test_operator_illustrations_are_in_the_source_kit(self):
+        repo = Path(__file__).resolve().parents[1]
+        illustrations = set()
+        for guide in (repo / 'docs').glob('studio-*.md'):
+            for link in re.findall(r'!\[[^\]]*\]\(([^)]+)\)', guide.read_text(encoding='utf-8')):
+                image = guide.parent / link
+                with self.subTest(guide=guide.name, image=link):
+                    self.assertTrue(image.is_file())
+                    self.assertTrue(included(image.relative_to(repo).as_posix()))
+                    illustrations.add(image)
+        self.assertTrue(illustrations)
+
     def test_f4_target_and_automatic_selection_guides_are_exported(self):
         repo = Path(__file__).resolve().parents[1]
         target = 'docs/fixes/stm32f4-cmake-build-target-fix.md'

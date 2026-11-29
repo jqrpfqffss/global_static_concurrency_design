@@ -10,7 +10,7 @@
 
 列表按当前目录分页，筛选只作用于当前层，不会递归搜索磁盘。链接或 Junction 不会被跟随。第二步可直接选择 `compile_commands.json` 或 `.cmake` Toolchain 文件；这些操作只登记路径，后续仍须执行真实构建检查。
 
-![目录选择](rearchitecture/ui/workspace-v82/directory.png)
+![目录选择器中的文件夹列表](assets/studio-v82/directory.png)
 
 第三步使用“纳入与排除 / 执行入口 / 版本对比”分组。第四步先检查和保存，高级 YAML 在“高级完整 YAML”中展开；未知字段和原文备份仍保留。检查通过后，可在独立大窗口查看全部真实 TU 参数。
 
@@ -22,7 +22,7 @@
 
 源码可以调整字号、自动换行或放大阅读。查完证据后填写确认者、独立处理状态及依据，再明确点击确认或撤销。**草稿只保留在当前窗口，刷新或关闭前仍须提交；正式记录才会持久保存并随结果包交接。**
 
-![人工确认与源码](rearchitecture/ui/workspace-v82/workbench.png)
+![人工确认与源码](assets/studio-v82/workbench.png)
 
 Git 摘要分别列出“影响清单”和“保守潜在影响”，两项不表示包含关系。“范围与完整证据”可查看完整比较方向、固定版本及回退依据。
 
@@ -40,6 +40,6 @@ Git 摘要分别列出“影响清单”和“保守潜在影响”，两项不�
 | 合并已有多核结果 | “数据与共享 → 多核合并” |
 | 设置目录、整套复制恢复、空间策略 | “设置与验收状态”中的三个独立分组 |
 
-![任务与日志](rearchitecture/ui/workspace-v82/tasks.png)
+![真实资源与日志操作区域](assets/studio-v82/tasks.png)
 
 本轮自动化已检查真实 F030、既有 CMake 未提交修改 Diff 包和大型 INAV 归档。它不替代真实工程师 UAT、Windows 原生 DPI、32GB 真机、干净离线电脑和其他待验工程。完整验证范围及新便携包状态见 [128 号验收记录](rearchitecture/128-engineering-workspace-usability.md)。

@@ -166,7 +166,7 @@ try {
     [IO.Directory]::Move($unicodeDistribution, $unicodeCMake)
     $unicodeVersion = Invoke-Checked 'Check Unicode CMake distribution' (Join-Path $unicodeCMake 'bin/cmake.exe') @('--version')
     if (($unicodeVersion -split "\r?\n")[0] -ne ('cmake version ' + $sources.CMakeUnicodeVersion)) { throw "Unexpected Unicode CMake distribution: $unicodeVersion" }
-    Copy-DirectoryContents $ninjaBase (Join-Path $toolsDir 'ninja')
+    Copy-NinjaExecutable $ninjaBase (Join-Path $toolsDir 'ninja')
     $ninjaLicense = Join-Path $downloadRoot $sources.NinjaLicenseArchive
     Assert-Archive $ninjaLicense
     Copy-Item -LiteralPath $ninjaLicense -Destination (Join-Path $toolsDir 'ninja/COPYING.txt')
@@ -278,7 +278,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs/rearchitecture/portable-preview-readme.txt') -Destination (Join-Path $bundle 'README.txt') -Force
     # Technical guides link to the specs in ui/. Historical UI test screenshots,
     # traces, receipts and test workspaces remain source-side.
-    foreach ($relativeDocs in @('docs/rearchitecture','docs/rearchitecture/ui')) {
+    foreach ($relativeDocs in @('docs/rearchitecture','docs/rearchitecture/ui','docs/fixes')) {
         $manualDest = Join-Path $bundle $relativeDocs
         [IO.Directory]::CreateDirectory($manualDest) | Out-Null
         foreach ($manual in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot $relativeDocs) -File) {
@@ -295,6 +295,8 @@ try {
     Copy-ReleaseResources (Join-Path $PSScriptRoot 'docs/assets') (Join-Path $bundle 'docs/assets')
     [IO.File]::WriteAllText((Join-Path $bundle 'STUDIO-GUIDE.md'),
         "# ECRA Studio 操作说明`r`n`r`n双击 ECRA.cmd 打开本地工作台。首次使用见[启动、扫描、确认与交接教程](docs/studio-v81-user-tutorial.md)，日常处理见[查看与人工确认](docs/studio-v91-results-guide.md)。数据位置和能力边界见[用户操作说明](docs/rearchitecture/portable-and-user-guide.md)。`r`n`r`n本包仍为开发验收候选，完整重构发布门禁未全部通过。技术证据见[需求追踪](docs/rearchitecture/01-requirements-traceability.md)与[验收记录](docs/rearchitecture/performance-and-acceptance.md)。`r`n", [Text.Encoding]::UTF8)
+    $null = Invoke-Checked 'Prepare movable documentation links and examples' $python @('-B',
+        (Join-Path $PSScriptRoot 'scripts/prepare_portable_docs.py'),$bundle)
     $commit = 'unknown (source archive or Git unavailable)'
     $git = Join-Path $gitOut 'cmd/git.exe'
     if ( (Test-Path -LiteralPath (Join-Path $PSScriptRoot '.git'))) {
