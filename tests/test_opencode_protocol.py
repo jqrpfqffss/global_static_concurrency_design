@@ -205,7 +205,16 @@ def test_review_only_change_preserves_old_receipt_identity():
     names = ['review.py', 'review_contract.py', 'review_language.py', 'review_sources.py',
              'native_review_packet.py', 'review_hash.py', 'review_packet.py', 'evidence_mcp.py', 'review_summary.py']
     texts = [(Path(review.__file__).parent/name).read_text('utf-8') for name in names]
-    previous = '51256eac8239371fdd17bfc302d1e180b8a248ac9521bf93764bdd1ba0a9a8aa'  # pre-lifecycle Portable
-    assert compatible_review_implementation(digest(texts)) == compatible_review_implementation(previous)
+    # c0723f5 only changed ownership, persistence and cleanup. Its existing
+    # receipts must keep the same identity as those from its exact predecessor.
+    previous = '51256eac8239371fdd17bfc302d1e180b8a248ac9521bf93764bdd1ba0a9a8aa'
+    lifecycle = '360e129617293356a193ba4874d13faf63cc2b091a685892edad6dd26d7060ab'
+    assert compatible_review_implementation(lifecycle) == compatible_review_implementation(previous)
+
+    # Later validators check the actual preempting accesses and archived source
+    # citations. Their answers cannot inherit the older cache key merely because
+    # that older key was compatible with an earlier lifecycle-only change.
+    current = compatible_review_implementation(digest(texts))
+    assert current != compatible_review_implementation(previous)
     texts[1] += '\n# a different answer contract'
-    assert compatible_review_implementation(digest(texts)) != compatible_review_implementation(previous)
+    assert compatible_review_implementation(digest(texts)) != current
