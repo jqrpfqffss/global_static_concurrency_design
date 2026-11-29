@@ -35,10 +35,11 @@ import DataRootSettings from './DataRootSettings.vue'
 import StorageUsage from './StorageUsage.vue'
 import EvidenceIdentity from './EvidenceIdentity.vue'
 import { ReviewDrafts } from './reviewDrafts'
+import { rememberStoredScan, restoreStoredScan } from './storedScan'
 import { createFilterUpdates } from './filterUpdates'
 const navigation = [ ['overview','项目概览'], ['projects','工程配置'], ['tasks','扫描任务'], ['variables','变量与风险'], ['coverage','覆盖与诊断'], ['opencode','OpenCode 复核'], ['reviews','人工确认'], ['history','历史与对比'], ['sharing','数据与共享'] ]
 const route = ref(location.hash.slice(2) || 'overview'), compact = ref(false)
-const bootstrap = ref<any>(null), scans = ref<any[]>([]), scan = ref(localStorage.getItem('ecra-scan') || ''), summary = ref<any>(null)
+const bootstrap = ref<any>(null), scans = ref<any[]>([]), scan = ref(''), summary = ref<any>(null)
 const error = ref(''), notice = ref(''), busy = ref(false), loading = ref(false)
 const errorAlert=ref<HTMLElement|null>(null)
 const summaryError = ref(''), invalidScan = ref(false)
@@ -196,6 +197,7 @@ async function run(task: () => Promise<any>) {
 }
 async function readPage(task: () => Promise<any>) { const startedRoute=route.value; try { await task() } catch (e: any) { if(!busy.value && !error.value && route.value===startedRoute) error.value='页面信息读取失败：'+e.message } }
 let refreshGeneration=0, projectionGeneration=0, listRequest=0, catalogPending=false
+let restoreInitialSelection = true
 async function refresh() {
   const mine=++refreshGeneration, id=scan.value
   let result
@@ -208,6 +210,10 @@ async function refresh() {
   }
   if(mine!==refreshGeneration||id!==scan.value)return
   catalogPending=false;scans.value=result.items
+  if (restoreInitialSelection && bootstrap.value) {
+    restoreInitialSelection = false
+    if (!scan.value) scan.value = restoreStoredScan(localStorage, bootstrap.value, scans.value)
+  }
   if (!scan.value) scan.value=scans.value.find(x=>x.state!=='FAILED'&&x.can_open!==false)?.scan_id||''
   if(scan.value)await updateProjection(true)
   else summaryError.value=''
@@ -512,7 +518,12 @@ function invalidateResult(message=''){
   items.value=[];total.value=0;priorityItems.value=[];returnList()
   appliedListKey.value='';listRevision.value='';priorityRevision.value='';priorityError.value='';listError.value=''
 }
-watch(scan, () => { invalidateResult();localStorage.setItem('ecra-scan', scan.value);fromCoverage.value=false;offset.value=0;restoreFilters(scan.value) },{flush:'sync'})
+watch(scan, () => {
+  invalidateResult()
+  if (bootstrap.value) rememberStoredScan(localStorage, bootstrap.value, scan.value)
+  fromCoverage.value=false;offset.value=0
+  restoreFilters(scan.value)
+},{flush:'sync'})
 async function syncPriorities(base:string, revision:string, current:()=>boolean){
   try{
     const value=await api(base+'/symbols?limit=5&review_scope=pending'+(summary.value.diff?'&diff=changes':''))

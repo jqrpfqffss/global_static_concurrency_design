@@ -81,10 +81,12 @@ def import_from_ui(page, api, package, trace):
 
 
 @contextmanager
-def studio(engine, data, evidence):
+def studio(engine, data, evidence, *, port=None):
     session = data / 'work' / 'session.json'
     log = evidence / ('launcher-' + uuid.uuid4().hex[:8] + '.log')
     argv = [engine / 'ECRA.cmd', '--no-browser', '--data-root', data, '--session-file', session]
+    if port is not None:
+        argv.extend(['--port', str(port)])
     command = subprocess.list2cmdline([str(p) for p in argv])
     env = dict(os.environ, PYTHONUTF8='1', PYTHONDONTWRITEBYTECODE='1', PYTHONHASHSEED='0')
     if (engine / 'runtime/python.exe').is_file():

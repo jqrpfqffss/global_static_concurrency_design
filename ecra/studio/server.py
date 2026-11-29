@@ -243,7 +243,7 @@ def _create_app(data_root, *, token, authority, startup):
         import sys
         import ecra
         package = managed_root().parent/'VERSION.txt'
-        return dict(product='ECRA Studio', tool_root=str(managed_root().parent), data_root=str(data), protocol=1,
+        return dict(product='ECRA Studio', tool_root=str(managed_root().parent), data_root=str(data), device_id=device, protocol=1,
             runtime=dict(python=sys.executable, module=str(Path(ecra.__file__).resolve()),
                          package_sha256=hashlib.sha256(package.read_bytes()).hexdigest() if package.is_file() else None),
             data_root_source=startup['source'], preference_warning=startup['warning'],

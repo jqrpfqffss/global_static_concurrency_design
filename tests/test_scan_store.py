@@ -6,10 +6,28 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from ecra.scan_store import EvidenceProvider, GraphWriter, publish_scan,SCHEMA
+from ecra.scan_store import EvidenceProvider, GraphWriter, connect_readonly, publish_scan,SCHEMA
 
 
 class ScanStoreTests(unittest.TestCase):
+    def test_invalid_database_releases_its_connection_before_a_user_replaces_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'scan.db'
+            path.write_bytes(b'ECRA isolated invalid scan fixture')
+            saved = path.with_name('backup.db')
+            with closing(sqlite3.connect(saved)) as backup:
+                backup.execute('PRAGMA user_version=1')
+            connection = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
+            try:
+                with patch('ecra.scan_store.sqlite3.connect', return_value=connection):
+                    with self.assertRaises(sqlite3.DatabaseError):
+                        connect_readonly(path)
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    connection.execute('SELECT 1')
+                saved.replace(path)
+            finally:
+                connection.close()
+
     def test_equal_large_string_lists_are_written_once_without_changing_any_graph_row(self):
         ids = ['A-' + str(i) for i in range(1100)] + ['duplicate', 'duplicate']
         rows = [dict(ordinal=i, reader_access_ids=list(ids)) for i in range(12)]

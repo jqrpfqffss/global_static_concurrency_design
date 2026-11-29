@@ -120,13 +120,16 @@ def schema_for_version(version):
 def connect_readonly(path):
     """Never execute schema-owned code or attach databases from an import."""
     conn = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)
-    conn.execute('PRAGMA query_only=ON')
-    conn.execute('PRAGMA trusted_schema=OFF')
-    conn.execute('PRAGMA foreign_keys=ON')
-    if conn.execute('PRAGMA user_version').fetchone()[0] not in SUPPORTED_VERSIONS:
+    try:
+        conn.execute('PRAGMA query_only=ON')
+        conn.execute('PRAGMA trusted_schema=OFF')
+        conn.execute('PRAGMA foreign_keys=ON')
+        if conn.execute('PRAGMA user_version').fetchone()[0] not in SUPPORTED_VERSIONS:
+            raise ValueError('不支持的 scan.db schema；请使用匹配版本的 ECRA Studio')
+        conn.row_factory = sqlite3.Row
+    except BaseException:
         conn.close()
-        raise ValueError('不支持的 scan.db schema；请使用匹配版本的 ECRA Studio')
-    conn.row_factory = sqlite3.Row
+        raise
     return conn
 
 

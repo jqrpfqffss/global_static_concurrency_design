@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ReviewDrafts } from '../src/reviewDrafts.ts'
+import { rememberStoredScan, restoreStoredScan } from '../src/storedScan.ts'
 import { createEvidenceNames } from '../src/evidenceNames.ts'
 
 test('drafts distinguish same-name static objects and scans; committing one keeps others',()=>{
@@ -77,4 +78,32 @@ test('known unresolved and DMA context kinds are labels, future kinds remain exp
   assert.equal((await names('s','context','a')).name,'未知执行上下文')
   assert.equal((await names('s','context','b')).name,'DMA 上下文')
   assert.equal((await names('s','context','c')).name,'执行上下文（FUTURE_KIND）')
+})
+
+test('restore only existing archive identities and migrate the previous browser preference', () => {
+  const cache = new Map([['ecra-scan', 'old']])
+  const storage = { getItem: key => cache.get(key) ?? null, setItem: (key, value) => cache.set(key, value) }
+  const root = { data_root: 'C:/workspace', device_id: 'one' }
+  assert.equal(restoreStoredScan(storage, root, []), '')
+  assert.equal(restoreStoredScan(storage, root, [{scan_id: 'new'}]), '')
+  assert.equal(restoreStoredScan(storage, root, [{scan_id: 'old', can_open: false}]), 'old')
+  rememberStoredScan(storage, root, 'new')
+  assert.equal(restoreStoredScan(storage, root, [{scan_id: 'old'}, {scan_id: 'new'}]), 'new')
+  assert.equal(cache.get('ecra-scan'), 'old')
+})
+
+test('copied data restores a valid batch, while two used directories keep independent selections', () => {
+  const cache = new Map()
+  const storage = { getItem: key => cache.get(key) ?? null, setItem: (key, value) => cache.set(key, value) }
+  const a = { data_root: 'H:/first', device_id: 'original' }
+  const moved = { data_root: 'I:/moved', device_id: 'original' }
+  const fresh = { data_root: 'H:/first', device_id: 'replacement' }
+  const entries = [{scan_id: 'a'}, {scan_id: 'b'}]
+  rememberStoredScan(storage, a, 'a')
+  assert.equal(restoreStoredScan(storage, moved, entries), 'a')
+  assert.equal(restoreStoredScan(storage, moved, [{scan_id: 'b'}]), '')
+  rememberStoredScan(storage, moved, 'b')
+  assert.equal(restoreStoredScan(storage, a, entries), 'a')
+  assert.equal(restoreStoredScan(storage, moved, entries), 'b')
+  assert.equal(restoreStoredScan(storage, fresh, entries), '')
 })
