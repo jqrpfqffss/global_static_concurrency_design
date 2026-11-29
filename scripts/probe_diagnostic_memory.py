@@ -14,10 +14,7 @@ import time
 import traceback
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from commit_reserve import CommitReserve, python_reserve as make_python_reserve
-
-
-def dump(path, value):
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
+from windows_memory_limit import write_receipt as dump
 
 
 def exhaust_allocators():

@@ -8,7 +8,21 @@ import argparse
 import ctypes
 import json
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 import time
+
+
+def write_receipt(path, value):
+    """Make a complete JSON message visible to the other process in one rename."""
+    handle = NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                prefix='.' + path.name + '-', delete=False)
+    pending = Path(handle.name)
+    try:
+        with handle:
+            json.dump(value, handle, ensure_ascii=False, indent=2)
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
 
 
 def main():
@@ -48,7 +62,7 @@ def main():
             raise ctypes.WinError(ctypes.get_last_error())
         evidence = dict(controlled_fault_injection=True, pid=args.pid, process_commit_limit_bytes=limit.ProcessMemoryLimit,
                         applied_unix=time.time(), source='Windows Job Object JOB_OBJECT_LIMIT_PROCESS_MEMORY')
-        args.evidence.write_text(json.dumps(evidence,indent=2),encoding='utf-8')
+        write_receipt(args.evidence, evidence)
         while k.WaitForSingleObject(process, 500) == 258:
             pass
     finally:

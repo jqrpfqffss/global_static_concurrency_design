@@ -6,12 +6,32 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from ecra.emergency_memory import CommitReserve, python_reserve
 from ecra.scan_diagnostics import memory
 
 
 class EmergencyMemoryTests(unittest.TestCase):
+    def test_partial_handshake_never_replaces_the_last_complete_receipt(self):
+        from scripts.windows_memory_limit import write_receipt
+        with tempfile.TemporaryDirectory() as tmp:
+            ready = Path(tmp) / 'ready.json'
+            write_receipt(ready, {'pid': 1})
+
+            def interrupted_dump(value, handle, **kwargs):
+                handle.write('{')
+                handle.flush()
+                self.assertEqual(json.loads(ready.read_text(encoding='utf-8')), {'pid': 1})
+                raise OSError('injected write failure')
+
+            with patch('scripts.windows_memory_limit.json.dump', interrupted_dump):
+                with self.assertRaises(OSError):
+                    write_receipt(ready, {'pid': 2})
+            self.assertEqual(list(Path(tmp).iterdir()), [ready])
+            write_receipt(ready, {'pid': 2})
+            self.assertEqual(json.loads(ready.read_text(encoding='utf-8')), {'pid': 2})
+
     def test_small_object_reserve_is_independent_of_analysis(self):
         first, second = python_reserve(), python_reserve()
         self.assertIsNot(first, second)
