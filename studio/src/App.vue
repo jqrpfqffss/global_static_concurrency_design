@@ -323,23 +323,31 @@ async function loadSelection(item: any, remember=true) {
     // Only a different object starts at its default tab/location. Re-reading a
     // saved or externally updated object must preserve the user's evidence view.
     if(!sameSelection){sourceLocation.value={file:item.definition_file||'',line:item.definition_line||1};detailTab.value=item.ai_answer_count?'ai':'access'}
-    try {
-      const [review,fields,access,found,source]=await Promise.all([
-        api(base+'/human?symbol_id='+symbol),api(base+'/nodes/'+item.node+'?limit=200'),
-        accesses.value ?? api(base+'/records/accesses?symbol_id='+symbol),api(base+'/records/findings?dataset=report&symbol_id='+symbol),
-        api(base+'/source?file='+encodeURIComponent(item.definition_file||''))])
-      if(generation!==selectionGeneration||scan.value!==id||detailScan.value!==subject||selected.value?.symbol_id!==item.symbol_id)return
-      human.value=review;staticFields.value=fields.items;accesses.value??=access;findings.value=found;sourceRef.value=source
-      const draft=drafts.get(subject,item.symbol_id),heads=headsKey(review)
-      comment.value=draft?.comment||'';handling.value=draft?.handling||review.handling_status
-      if(draft&&(draft.fingerprint!==review.fingerprint||draft.heads!==heads))draftWarning.value='草稿对应的证据或人工记录已变化。文字已保留，请重新核对后再确认。'
-      editing={scan:subject,symbol:item.symbol_id,fingerprint:!remember&&draft?draft.fingerprint:review.fingerprint,
-               heads:!remember&&draft?draft.heads:heads,savedHandling:review.handling_status}
-    } catch(e:any) {
-      if(generation===selectionGeneration)detailError.value='选中对象证据更新失败，待同步。'+e.message
-      return
+    // A click on an aligned list identifies its row before the detail reads
+    // finish. Navigating to the review queue can clear that list in the meantime.
+    const saveFromList = remember && listAligned.value
+    const [loaded] = await Promise.all([readEvidence(), saveFromList ? rememberList() : undefined])
+    if (loaded && remember && !saveFromList) await rememberList()
+
+    async function readEvidence() {
+      try {
+        const [review,fields,access,found,source]=await Promise.all([
+          api(base+'/human?symbol_id='+symbol),api(base+'/nodes/'+item.node+'?limit=200'),
+          accesses.value ?? api(base+'/records/accesses?symbol_id='+symbol),api(base+'/records/findings?dataset=report&symbol_id='+symbol),
+          api(base+'/source?file='+encodeURIComponent(item.definition_file||''))])
+        if(generation!==selectionGeneration||scan.value!==id||detailScan.value!==subject||selected.value?.symbol_id!==item.symbol_id)return false
+        human.value=review;staticFields.value=fields.items;accesses.value??=access;findings.value=found;sourceRef.value=source
+        const draft=drafts.get(subject,item.symbol_id),heads=headsKey(review)
+        comment.value=draft?.comment||'';handling.value=draft?.handling||review.handling_status
+        if(draft&&(draft.fingerprint!==review.fingerprint||draft.heads!==heads))draftWarning.value='草稿对应的证据或人工记录已变化。文字已保留，请重新核对后再确认。'
+        editing={scan:subject,symbol:item.symbol_id,fingerprint:!remember&&draft?draft.fingerprint:review.fingerprint,
+                 heads:!remember&&draft?draft.heads:heads,savedHandling:review.handling_status}
+        return true
+      } catch(e:any) {
+        if(generation===selectionGeneration)detailError.value='选中对象证据更新失败，待同步。'+e.message
+        return false
+      }
     }
-    if(remember)await rememberList()
 }
 async function loadNextAccessPage() {
   const page=accesses.value, subject=detailScan.value, symbol=selected.value?.symbol_id

@@ -109,19 +109,25 @@ test('known DMA and external-implementation gaps have accurate guidance; unknown
   assert.equal(coverage.kindTitle('FUTURE_GAP'), '未识别缺口类型：FUTURE_GAP')
 })
 
+function pendingSelection() {
+  let complete
+  const pending = new Promise(resolve => { complete = resolve })
+  const saved = []
+  const values = {
+    requireScanReady() {}, selectionGeneration: 0, scan: { value: 'scan-a' },
+    evidenceScan: () => 'scan-a', detailScan: { value: 'scan-a' }, editing: null,
+    drafts: { get: () => undefined }, headsKey: () => '[]', api: () => pending,
+    listAligned: { value: true }, rememberSelectionPosition() {},
+    async rememberList() { saved.push(values.selected.value?.symbol_id) }
+  }
+  for (const name of ['selected', 'human', 'comment', 'handling', 'draftWarning', 'detailError', 'detailRevision', 'staticFields', 'accesses', 'accessPageRequest', 'accessPageError', 'findings', 'sourceRef', 'sourceLocation']) values[name] = { value: null }
+  values.detailTab = { value: 'history' }
+  return { state: componentFunctions('App.vue', ['rowKey', 'loadSelection'], values), complete, saved }
+}
+
 for (const [answers, chosenTab] of [[0, 'relations'], [1, 'source']]) {
   test(`pending evidence reads preserve the user's ${chosenTab} tab selection`, async () => {
-    let complete
-    const pending = new Promise(resolve => { complete = resolve })
-    const values = {
-      requireScanReady() {}, selectionGeneration: 0, scan: { value: 'scan-a' },
-      evidenceScan: () => 'scan-a', detailScan: { value: 'scan-a' }, editing: null,
-      drafts: { get: () => undefined }, headsKey: () => '[]', api: () => pending,
-      rememberList: async () => {}, rememberSelectionPosition: () => {}
-    }
-    for (const name of ['selected', 'human', 'comment', 'handling', 'draftWarning', 'detailError', 'detailRevision', 'staticFields', 'accesses', 'accessPageRequest', 'accessPageError', 'findings', 'sourceRef', 'sourceLocation']) values[name] = { value: null }
-    values.detailTab = { value: 'history' }
-    const state = componentFunctions('App.vue', ['rowKey', 'loadSelection'], values)
+    const { state, complete } = pendingSelection()
     const loading = state.loadSelection({ symbol_id: 'a.c::state', node: 123, definition_file: 'a.c', definition_line: 3, ai_answer_count: answers })
     assert.equal(state.detailTab.value, answers ? 'ai' : 'access')
     state.detailTab.value = chosenTab // The real tab click writes this ref.
@@ -132,6 +138,19 @@ for (const [answers, chosenTab] of [[0, 'relations'], [1, 'source']]) {
   })
 }
 
+test('entering the review queue during an evidence read keeps the last clicked identity', async () => {
+  const { state, complete, saved } = pendingSelection()
+  const loading = state.loadSelection({ symbol_id: 'b.c::state', definition_file: 'b.c', node: 27 })
+  assert.deepEqual(saved, ['b.c::state'])
+  state.selectionGeneration++
+  state.selected.value = null
+  state.listAligned.value = false
+  complete({ items: [], heads: [], fingerprint: 'old', handling_status: 'TODO' })
+  await loading
+  assert.deepEqual(saved, ['b.c::state'])
+  assert.equal(state.human.value, null)
+})
+
 test('re-reading the same canonical object keeps the chosen tab and source location', async () => {
   const item = { symbol_id: 'a.c::state', node: 123, definition_file: 'a.c', definition_line: 3 }
   const values = {
@@ -139,7 +158,7 @@ test('re-reading the same canonical object keeps the chosen tab and source locat
     evidenceScan: () => 'scan-a', detailScan: { value: 'scan-a' }, editing: null,
     drafts: { get: () => undefined }, headsKey: () => '[]',
     api: async () => ({ items: [], heads: [], fingerprint: 'f', handling_status: 'TODO' }),
-    rememberList: async () => {}, rememberSelectionPosition: () => {}
+    listAligned: { value: true }, rememberList: async () => {}, rememberSelectionPosition: () => {}
   }
   for (const name of ['human', 'comment', 'handling', 'draftWarning', 'detailError', 'detailRevision', 'staticFields', 'accesses', 'accessPageRequest', 'accessPageError', 'findings', 'sourceRef']) values[name] = { value: null }
   values.selected = { value: item }
