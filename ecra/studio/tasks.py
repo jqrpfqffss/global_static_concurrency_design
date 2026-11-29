@@ -1,4 +1,5 @@
 """Persistent real scan tasks. One process tree owns the shared scan budget."""
+import codecs
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -288,7 +289,7 @@ class TaskManager:
                     if materials['status']=='FROZEN':
                         for name,record in materials['documents'].items():
                             stream.write(('复核资料已冻结：'+name+' · '+str(record['bytes'])+' 字节 · SHA-256 '+record['sha256']+'\n').encode('utf-8'))
-                        stream.flush()
+                    stream.flush()
                     from .resource_policy import temporary_environment
                     env = temporary_environment(folder,os.environ); env['PYTHONIOENCODING']='utf-8'
                     if not env.get('PYTHONHASHSEED'):
@@ -488,10 +489,17 @@ class TaskManager:
         log = folder/'console.log'
         try:
             with log.open('rb') as stream:
-                stream.seek(offset)
-                raw = stream.read(limit)
-            value['log'] = dict(text=raw.decode('utf-8',errors='replace'), offset=offset,
-                                next_offset=offset+len(raw), total=log.stat().st_size)
+                total = os.fstat(stream.fileno()).st_size
+                start = max(0, offset - 3)
+                stream.seek(start)
+                decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+                # Recover an unfinished code point; emit it on the page containing its last byte.
+                decoder.decode(stream.read(offset - start), final=False)
+                raw = stream.read(min(limit, max(0, total - offset)))
+                next_offset = offset + len(raw)
+                final = next_offset >= total and value['state'] not in {'RUNNING', 'STOP_REQUESTED'}
+                text = decoder.decode(raw, final=final) if raw else ''
+            value['log'] = dict(text=text, offset=offset, next_offset=next_offset, total=total)
         except OSError as exc:
             value['log']=dict(text='',offset=offset,next_offset=offset,total=offset,
                 error='任务日志无法读取：'+str(log)+'。'+str(exc)+'；任务状态与原文件保留。')

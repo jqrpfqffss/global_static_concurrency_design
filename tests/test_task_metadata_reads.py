@@ -7,6 +7,54 @@ from unittest.mock import patch
 from ecra.studio.tasks import read_task_json
 
 
+class TaskLogPageTests(unittest.TestCase):
+    def setUp(self):
+        from ecra.common import write_json
+        from ecra.studio.tasks import TaskManager
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.manager = TaskManager(Path(folder.name))
+        task = self.manager.work / 'log1'
+        task.mkdir()
+        self.record = task / 'task.json'
+        write_json(self.record, dict(id='log1', scan_id='scan1', mode='scan', state='COMPLETE', started='now'))
+        self.log = task / 'console.log'
+
+    def page(self, offset, limit=65536):
+        return self.manager.detail('log1', offset=offset, limit=limit)['log']
+
+    def test_fixed_byte_cursors_keep_every_character_in_both_directions(self):
+        for cut in (1, 2, 3):
+            with self.subTest(cut=cut):
+                text = 'a' * (65536 - cut) + '😀温度 µV\r\n'
+                raw = text.encode('utf-8')
+                self.log.write_bytes(raw)
+                first, last = self.page(0), self.page(65536)
+                self.assertEqual((first['next_offset'], last['offset'], last['next_offset']), (65536, 65536, len(raw)))
+                self.assertEqual(first['text'] + last['text'], text)
+                self.assertEqual(self.page(0), first)
+                self.assertEqual(self.log.read_bytes(), raw)
+
+    def test_single_byte_pages_preserve_genuine_encoding_errors(self):
+        raw = b'a\xff' + '中😀'.encode() + b'\xe2\x82'
+        self.log.write_bytes(raw)
+        self.assertEqual(''.join(self.page(i, 1)['text'] for i in range(len(raw))), raw.decode('utf-8', 'replace'))
+        self.assertEqual(self.page(len(raw) + 7)['text'], '')
+
+    def test_growing_log_completes_the_character_on_the_next_read(self):
+        from ecra.common import write_json
+        value = read_task_json(self.record)
+        value['state'] = 'RUNNING'
+        write_json(self.record, value)
+        raw = '编'.encode()
+        self.log.write_bytes(b'TU ' + raw[:2])
+        first = self.page(0)
+        self.assertEqual(first['text'], 'TU ')
+        with self.log.open('ab') as stream:
+            stream.write(raw[2:] + b'\n')
+        self.assertEqual(first['text'] + self.page(first['next_offset'])['text'], 'TU 编\n')
+
+
 class TaskMetadataReadTests(unittest.TestCase):
     def test_diff_publication_and_verification_remain_separate_from_task_completion(self):
         from ecra.common import write_json
