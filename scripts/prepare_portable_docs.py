@@ -2,8 +2,15 @@
 import argparse
 import os
 import re
+import sys
 from pathlib import Path
 from urllib.parse import quote
+
+SOURCE = Path(__file__).resolve().parents[1]
+if __package__ in {None, ""}:
+    # The embedded interpreter's ._pth does not add the invoked script's folder.
+    sys.path.insert(0, str(SOURCE))
+from scripts.export_rebuild_source import included
 
 
 # The authored guides preserve the locations used during the original runs.
@@ -21,7 +28,7 @@ HISTORICAL_VOLUME = re.compile(
 )
 
 
-def prepare_guide(text, guide, bundle):
+def prepare_guide(text, guide, bundle, source=SOURCE):
     def source_link(match):
         label, reference = match.groups()
         reference = reference.replace("\\", "/")
@@ -34,7 +41,9 @@ def prepare_guide(text, guide, bundle):
             if lineno:
                 label += f"（第 {lineno} 行）"
             return f"[{label}]({url})"
-        return f"{label}（配套源码 `{reference}`）"
+        original = (source / name).resolve()
+        kind = "配套源码" if original.is_relative_to(source) and original.is_file() and included(name) else "历史验收路径"
+        return f"{label}（{kind} `{reference}`）"
 
     result = SOURCE_LINK.sub(source_link, text)
     result = SOURCE_ROOT.sub("D:/ECRA/source", result)
@@ -43,7 +52,7 @@ def prepare_guide(text, guide, bundle):
     if result == text:
         return text
     note = ("本手册中的 D:/ECRA/source 是可替换的源码路径示例。"
-            "〈历史验收盘〉标记原验收记录的位置。配套源码保留原文和行号。")
+            "配套源码引用保留文件和行号。〈历史验收盘〉和历史验收路径标明旧批次记录的原始位置。")
     lines = result.splitlines(keepends=True)
     at = 1 if lines and lines[0].startswith("# ") else 0
     lines.insert(at, "\n" + ("> " if guide.suffix.lower() == ".md" else "") + note + "\n\n")
