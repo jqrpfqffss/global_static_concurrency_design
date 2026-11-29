@@ -125,6 +125,27 @@ class ReviewMaterialsTests(unittest.TestCase):
         with material_lock():
             with self.assertRaises(DataBusy):save(self.data,spec)
 
+    def test_readers_can_freeze_both_documents_while_writes_remain_exclusive(self):
+        from ecra.storage_activity import DataBusy
+        original = describe()['documents']
+        changed = self.payload('下一版工程背景')
+        first = self.folder('first-reader')
+        with material_lock(exclusive=False):
+            self.assertEqual(describe()['documents'], original)
+            captured = stage(self.profile, first)['documents']
+            for name in original:
+                self.assertEqual(captured[name]['sha256'], original[name]['revision'])
+            with self.assertRaises(DataBusy):
+                save(self.data, changed)
+        saved = save(self.data, changed)['documents']['review_context.md']
+        second = self.folder('after-write')
+        next_snapshot = stage(self.profile, second)['documents']['review_context.md']
+        self.assertEqual((first/'review_context.md').read_text('utf-8'), CONTEXT)
+        self.assertEqual(next_snapshot['sha256'], saved['revision'])
+        self.assertEqual(saved['content'], changed['text'])
+        with self.assertRaises(ReviewConflict):
+            save(self.data, changed)
+
     def test_frozen_config_documents_reach_original_review_prompt_boundary(self):
         from tests.test_case_library import CaseLibraryTests
         fixture=CaseLibraryTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
