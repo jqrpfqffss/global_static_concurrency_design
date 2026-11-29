@@ -18,6 +18,20 @@ import time
 import urllib.request
 
 
+def wait_for_session(path, server, deadline):
+    """Wait for this Studio child to publish a readable session on Windows."""
+    while True:
+        code = server.poll()
+        if code is not None:
+            raise RuntimeError(f'Studio exited with code {code} while publishing {path}')
+        try:
+            return json.loads(path.read_text(encoding='utf-8-sig'))
+        except (FileNotFoundError, PermissionError) as exc:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f'Studio session {path} did not become readable: {exc}') from exc
+            time.sleep(.1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('engine', 'python', 'data', 'config', 'exe', 'evidence'):
@@ -114,11 +128,7 @@ def main():
             '--data-root', str(args.data), '--session-file', str(session)], cwd=args.engine, env=env,
             stdout=log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
         deadline = time.monotonic()+45
-        while not session.is_file():
-            if server.poll() is not None or time.monotonic()>deadline:
-                raise RuntimeError('Studio did not start')
-            time.sleep(.1)
-        info = read_json(session)
+        info = wait_for_session(session, server, deadline)
         base = 'http://'+info['authority']
         while True:
             try:
