@@ -111,9 +111,10 @@ def import_stage(work, outcome):
                 warnings.append(f'未能清理本次暂存目录 {stage}（{errors[0]}）。'
                                 '释放占用后重新导入，工具会重试已记录的成员。')
         if warnings:
-            message = '。'.join(warnings)
+            message = '。'.join(warning.rstrip('。') for warning in warnings)
             logging.getLogger(__name__).warning('%s', message)
             if isinstance(primary, PermissionError):
-                raise PermissionError(primary.errno, f'{primary.strerror}。{message}', primary.filename,
+                cause = (primary.strerror or str(primary)).rstrip('。')
+                raise PermissionError(primary.errno, f'{cause}。{message}', primary.filename,
                                       getattr(primary, 'winerror', None)) from primary
             outcome['cleanup_warnings'] = warnings

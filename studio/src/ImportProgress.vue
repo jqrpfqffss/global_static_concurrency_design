@@ -88,6 +88,7 @@ onUnmounted(() => { disposed = true; clearTimeout(timer); clearInterval(clock) }
           <progress :max="100" :value="100" aria-label="导入进度" />
           <p v-if="job.result?.integrity_verified">{{ job.result.repeated ? '结果包数据库字节摘要已核对，完整证据和人工历史已合并保留' : '扫描数据库与结果包字节一致，证据和人工历史已完整保留' }}；可继续人工确认。</p>
           <p>归档 {{ job.result?.scan_id }} · 新增人工事件 {{ job.result?.imported_events || 0 }}{{ job.result?.repeated ? ' · 已合并到现有归档' : '' }}</p>
+          <p v-for="warning in job.result?.cleanup_warnings" :key="warning" role="status" class="import-cleanup">{{ warning }}</p>
           <div class="actions"><button :disabled="busy" @click="emit('open', job.result.scan_id)">打开导入归档</button><button :disabled="busy" @click="emit('continue', job.result.scan_id)">继续人工确认</button></div>
         </template>
       </article>
@@ -102,4 +103,5 @@ onUnmounted(() => { disposed = true; clearTimeout(timer); clearInterval(clock) }
 .import-progress .progress-label { display: flex; justify-content: space-between; gap: 12px; }
 .import-progress .progress-detail { color: #52657e; font-size: 13px; }
 .import-progress .identity { overflow-wrap: anywhere; }
+.import-cleanup { overflow-wrap: anywhere; }
 </style>
