@@ -23,14 +23,20 @@ def main():
     parser.add_argument('--scan', required=True)
     parser.add_argument('--model', required=True)
     parser.add_argument('--count', type=int, default=5)
+    parser.add_argument('--workers', type=int, help='Number of real review workers for this isolated exercise')
     parser.add_argument('--finding-id', action='append', help='Select specific eligible archived findings')
     parser.add_argument('--database', type=Path)
     parser.add_argument('--project-note', type=Path, help='Optional project background for this isolated test installation')
     parser.add_argument('--pause', action='store_true')
     parser.add_argument('--failed-only', action='store_true', help='Retry only archived technical failures')
+    parser.add_argument('--rerun-all', action='store_true', help='Exercise cancel and confirm for a complete rerun in an isolated scan')
     parser.add_argument('--expect-technical-failure', action='store_true',
                         help='Verify a deliberately unreachable test model produced a technical failure')
     args = parser.parse_args()
+    if args.workers is not None and args.workers < 1:
+        parser.error('--workers must be positive')
+    if args.rerun_all and (args.failed_only or args.pause or args.finding_id):
+        parser.error('--rerun-all operates on the entire closed fixture queue')
     sys.path.insert(0, str(args.engine))
     import yaml
     from ecra.common import read_json, write_json
@@ -43,10 +49,10 @@ def main():
     cfg = yaml.safe_load(args.config.read_text('utf-8-sig'))
     rows = runtime(out)['reviews']
     eligible = 'TECH_FAILED' if args.failed_only else 'PENDING'
-    eligible_ids = [r['finding_id'] for r in rows if r['state'] == eligible]
+    eligible_ids = [r['finding_id'] for r in rows if args.rerun_all or r['state'] == eligible]
     if args.finding_id and (len(set(args.finding_id)) != len(args.finding_id) or not set(args.finding_id) <= set(eligible_ids)):
         raise ValueError(f'Requested finding is duplicated or outside state {eligible}')
-    selected = args.finding_id or eligible_ids[:args.count]
+    selected = eligible_ids if args.rerun_all else (args.finding_id or eligible_ids[:args.count])
     if not selected:
         raise ValueError(f'No real candidates in state {eligible}')
     def untouched(reviews):
@@ -71,7 +77,7 @@ def main():
     elif env.get('OPENCODE_DB'):
         raise ValueError('Inherited OPENCODE_DB must be acknowledged with --database; refusing implicit replacement')
     cfg['review'].update(enabled=True, command=[str(args.exe.resolve())], model=args.model, retries=0,
-                         workers=1 if args.pause else 3, finding_ids=selected,
+                         workers=args.workers or (min(2,len(selected)) if args.pause else 3), finding_ids=selected,
                          session_cleanup={'enabled': not args.pause})
     session = args.data/'work/opencode-acceptance-session.json'
     server = None
@@ -126,8 +132,10 @@ def main():
         if profile:
             payload['revision'] = profile['revision']
         profile = api('/profiles', payload)
-    def task_start():
+    click_times = {}
+    def task_start(pause=False):
         mode = 'review-failed' if args.failed_only and not result['stages'] else 'review-resume'
+        if args.rerun_all:mode='review'
         from playwright.sync_api import sync_playwright, expect
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel='chrome')
@@ -153,9 +161,27 @@ def main():
                 dlg.get_by_role('button',name='关闭窗口',exact=True).click()
             page.get_by_text('复核配置与执行说明',exact=True).click()
             page.get_by_label('OpenCode复核配置',exact=True).select_option(profile['id'])
-            label = '仅重试技术失败' if mode=='review-failed' else '继续复核剩余项'
+            with page.expect_response(lambda res:res.url==base+'/api/profiles/opencode-check' and res.request.method=='POST') as checked:
+                page.get_by_role('button',name='检查本地启动条件（不运行 OpenCode）',exact=True).click()
+            result['preflight']=checked.value.json();save()
+            if not checked.value.ok or not result['preflight'].get('ready'):
+                raise RuntimeError(str(result['preflight'].get('error') or checked.value.status))
+            expect(page.locator('.ai-controls')).to_contain_text(str(args.exe.resolve()))
+            result['checked_controls']=['F09-ReviewCenter-003']
+            label={'review-failed':'仅重试技术失败','review-resume':'继续复核剩余项','review':'重新复核全部'}[mode]
             button = page.get_by_role('button',name=label,exact=True)
             expect(button).to_be_enabled(timeout=30000)
+            if args.rerun_all:
+                task_ids={item['id'] for item in api('/tasks')['items']}
+                queue_before=runtime(out)['reviews']
+                button.click();confirm=page.get_by_role('dialog',name='重新复核全部疑似与未知',exact=True)
+                expect(confirm).to_contain_text('历史收据保留')
+                page.screenshot(path=str(evidence/'rerun-all-confirmation.png'))
+                confirm.get_by_role('button',name='取消',exact=True).click();expect(confirm).to_have_count(0)
+                assert {item['id'] for item in api('/tasks')['items']}==task_ids
+                assert runtime(out)['reviews']==queue_before
+                result['checked_controls']+=['F09-ReviewCenter-005','F09-ReviewCenter-009']
+                button.click();button=confirm.get_by_role('button',name='确认重新复核',exact=True)
             page.screenshot(path=str(evidence/('before-'+mode+'.png')))
             started = time.monotonic()
             with page.expect_response(lambda response: response.url==base+'/api/tasks'
@@ -165,14 +191,25 @@ def main():
             task = response.json()
             if not response.ok or 'id' not in task:
                 raise ValueError(str(task))
-            elapsed = time.monotonic()-started
+            if args.rerun_all:
+                assert task['mode']=='review'
+                result['checked_controls'].append('F09-ReviewCenter-010')
+            response_elapsed = time.monotonic()-started
+            click_times[task['id']] = started
+            detail = page.locator('.task-detail')
+            expect(detail.locator('p.identity').filter(has_text=task['id'])).to_be_visible(timeout=30000)
+            visible_elapsed = time.monotonic()-started
+            result['stages'].append(dict(task_id=task['id'], mode=mode, ingress='Studio button',
+                response_seconds=response_elapsed, feedback_seconds=visible_elapsed,
+                observed_feedback='visible task identity in task center', workers=cfg['review']['workers'],
+                cleanup=cfg['review']['session_cleanup']['enabled']))
+            save()
             page.screenshot(path=str(evidence/('started-'+mode+'.png')))
+            if pause:
+                monitor(task, pause_page=page)
             browser.close()
-        result['stages'].append(dict(task_id=task['id'], mode=mode, ingress='Studio button',feedback_seconds=elapsed,
-                                     workers=cfg['review']['workers'], cleanup=cfg['review']['session_cleanup']['enabled']))
-        save()
         return task
-    def monitor(task, pause=False):
+    def monitor(task, pause_page=None):
         monitor_start=time.monotonic()
         deadline = monitor_start+1800
         requested = False
@@ -183,19 +220,28 @@ def main():
             stage = result['stages'][-1]
             if len(active)>len(stage.get('concurrent_finding_ids',[])):
                 stage['concurrent_finding_ids']=active
-                stage.setdefault('first_observed_dispatch_seconds',time.monotonic()-monitor_start)
+                stage.setdefault('first_observed_dispatch_seconds',time.monotonic()-click_times[task['id']])
                 save()
             done = [r for r in current if r['finding_id'] in selected and r['state']=='DONE']
-            if pause and done and len(done)<len(selected) and not requested:
-                api('/tasks/'+task['id']+'/stop', {})
+            if pause_page is not None and done and len(done)<len(selected) and not requested:
+                from playwright.sync_api import expect
+                detail = pause_page.locator('.task-detail')
+                expect(detail.locator('p.identity').filter(has_text=task['id'])).to_be_visible()
+                with pause_page.expect_response(lambda res: res.request.method=='POST' and
+                                                res.url==base+'/api/tasks/'+task['id']+'/stop') as stopped:
+                    detail.get_by_role('button',name='安全停止',exact=True).click()
+                assert stopped.value.ok, (stopped.value.status, task['id'])
+                expect(pause_page.get_by_text('复核停止请求已提交。已归档结果与静态检查点保留。',exact=True)).to_be_visible()
+                pause_page.screenshot(path=str(evidence/'partial-archive-stop-acknowledged.png'))
                 requested = True
+                stage['stop_ingress']='Task center button, bound task identity and matching response'
                 result['before_restart'] = {r['finding_id']:r['execution']['stdout_sha256'] for r in done}
                 save()
             task = api('/tasks/'+task['id'])
             if task['state'] in {'COMPLETE','FAILED','INTERRUPTED'}:
                 result['stages'][-1].update(state=task['state'], progress=page.get('progress'), error=task.get('error'))
                 save()
-                if pause and not requested:
+                if pause_page is not None and not requested:
                     raise RuntimeError('Task ended before a partial archive could be paused: '+str(task.get('error')))
                 if task['state']=='FAILED' and not args.expect_technical_failure:
                     raise RuntimeError('Production task failed: '+str(task.get('error')))
@@ -208,11 +254,9 @@ def main():
     try:
         start_server()
         profile_save()
-        result['preflight'] = api('/profiles/opencode-check', dict(project_id=profile['project_id'], profile_id=profile['id']))
-        save()
-        if not result['preflight']['ready']:
-            raise RuntimeError(result['preflight'].get('error'))
-        monitor(task_start(), args.pause)
+        task=task_start(pause=args.pause)
+        if not args.pause:
+            monitor(task)
         if args.pause:
             stop_server()
             start_server()

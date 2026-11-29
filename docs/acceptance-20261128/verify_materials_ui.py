@@ -52,6 +52,13 @@ def main():
         dialog.get_by_label('案例识别线索',exact=True).fill('counter 和 TIM2_IRQHandler')
         dialog.locator('summary').filter(has_text='代码示例').click()
         dialog.get_by_label('代码示例',exact=True).fill('++counter;')
+        case_list=dialog.get_by_label('案例清单',exact=True)
+        case_list.get_by_role('button',name=re.compile(re.escape(orig['entries'][0]['id']))).first.click()
+        expect(dialog.get_by_label('案例名称',exact=True)).not_to_have_value(title)
+        case_list.get_by_role('button',name=re.compile(re.escape(title)+'.*待保存')).click()
+        expect(dialog.get_by_label('案例名称',exact=True)).to_have_value(title)
+        assert len(api('/review-materials')['documents']['concurrency_cases.md']['entries'])==len(orig['entries'])
+        result['checked_controls']=['F09-ReviewMaterials-010']
         button('关闭').click();expect(dialog.get_by_role('alert')).to_contain_text('未保存')
         button('继续编辑').click();expect(dialog.get_by_label('案例名称',exact=True)).to_have_value(title)
         button('保存当前案例').click()

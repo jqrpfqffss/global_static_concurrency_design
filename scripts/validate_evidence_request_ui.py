@@ -85,8 +85,19 @@ def main():
                 def choose(item):
                     row = page.locator('.coverage-table tbody tr').filter(has_text=item['summary']['source_file'])
                     expect(row).to_have_count(1)
-                    row.get_by_role('button', name='查看完整证据', exact=True).click()
+                    position = base+'/api/scans/'+scan.name+'/coverage/position'
+                    selected = {'node': item['node'], 'source': 'tus'}
+                    def saves_selection(response):
+                        request = response.request
+                        return (response.url == position and request.method == 'PUT'
+                                and request.post_data_json.get('selected') == selected)
+                    with page.expect_response(saves_selection, timeout=60000) as saved:
+                        row.get_by_role('button', name='查看完整证据', exact=True).click()
+                    assert saved.value.ok, (saved.value.status, selected)
+                    expect(row).to_have_class('selected')
                     expect(page.get_by_text('正在读取覆盖证据…', exact=True)).to_have_count(0)
+                    state.setdefault('saved_TU_selections', []).append(dict(
+                        selected=selected, status=saved.value.status, file=item['summary']['source_file']))
                 def reference(node, hashed):
                     expect(evidence.locator(':scope > .node-content > .reference')).to_have_text(
                         '证据引用 #'+str(node)+' · SHA-256 '+hashed, timeout=15000)

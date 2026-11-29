@@ -62,6 +62,10 @@ def main():
             dialog.get_by_role('button',name='关闭窗口').click();panel.get_by_role('button',name='查看检查日志与资源').click()
             expect(page.get_by_role('heading',name='扫描任务中心',exact=True)).to_be_visible()
             write('独立真实构建预检查完成，故意中断一次计划读取后原位恢复，显示的全部原始参数和 Clang 参数逐项对应实际计划')
+            nav('工程配置');btn('进入扫描任务中心').click()
+            expect(page.get_by_role('heading',name='扫描任务中心',exact=True)).to_be_visible()
+            assert any(t['id']==pre['id'] and t['state']=='COMPLETE' for t in api('/tasks')['items'])
+            proof['checked_controls']=['F02-App-032']
             expand('构建检查、数据位置与预算说明');expand('扫描配置与资源预算')
             profile=page.get_by_label('扫描工程配置');profile.select_option(pre['profile_id'])
             preset=page.get_by_label('资源预设')

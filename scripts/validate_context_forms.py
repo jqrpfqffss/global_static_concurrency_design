@@ -83,8 +83,8 @@ def main():
             expect(page.locator('.activity')).to_have_count(0)
             path=output/(name+'.png');page.screenshot(path=str(path),full_page=True);receipt['screenshots'].append(str(path))
         def check_save():
-            button('检查配置与工具路径').click();expect(button('保存独立配置')).to_be_enabled()
-            button('保存独立配置').click();expect(page.get_by_role('status').filter(has_text='配置已保存')).to_be_visible()
+            from validate_release_workflow import check_and_save_profile
+            receipt.setdefault('saved_profiles',[]).append(check_and_save_profile(page))
             expect(button('开始此配置扫描')).to_be_enabled()
         field('工程名称').fill('F030 入口配置')
         field('固件目录（绝对路径）').fill(str(args.firmware.resolve()));button('下一步').click()

@@ -135,6 +135,13 @@ def main():
                 expect(dlg).to_have_count(0)
                 expect(excluded).to_have_value('other.c')
                 done('目录前进、后退、上移、面包屑和工程根均抵达原生目录；排除、移除、全部清空、重新勾选得到唯一 other.c。')
+                tab('OpenCode复核')
+                btn('直接编辑案例库与工程背景').click()
+                materials=page.get_by_role('dialog',name='案例库与工程背景')
+                expect(materials.get_by_role('button',name='新增案例')).to_be_enabled()
+                materials.get_by_role('button',name='关闭',exact=True).click()
+                expect(materials).to_have_count(0)
+                state['checked_controls']=['F02-App-021']
                 tab('解析与范围细节')
                 select_card('analysis.auto_contexts','自动识别执行入口').select_option('true')
                 flags=select_card('analysis.expected_defines','必须存在的编译宏')

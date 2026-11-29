@@ -10,7 +10,7 @@ import uuid
 import zipfile
 
 from playwright.sync_api import expect, sync_playwright
-from validate_release_workflow import studio
+from validate_release_workflow import import_from_ui, studio
 
 
 def sha(path):
@@ -48,34 +48,12 @@ def main():
         def button(name):
             return page.get_by_role('button',name=name,exact=True)
         def upload_full_and_verify(api):
-            previous = {job['id'] for job in api('/import-jobs')['items']}
-            page.locator('input[accept=".ecra-report"]').set_input_files(package)
-            started = last_change = time.monotonic()
-            last = None
             trace = []
             result.setdefault('full_imports', []).append(trace)
-            while True:
-                jobs = [job for job in api('/import-jobs')['items'] if job['id'] not in previous]
-                if len(jobs) > 1:
-                    raise AssertionError('A single upload started more than one import job')
-                now = time.monotonic()
-                if jobs:
-                    job = jobs[0]
-                    progress = (job['state'], job['stage'], job.get('completed'), job.get('elapsed_seconds'))
-                    if progress != last:
-                        last_change, last = now, progress
-                    if not trace or (job['state'], job['stage']) != (trace[-1]['state'], trace[-1]['stage']):
-                        trace.append({k: job.get(k) for k in ('id', 'state', 'stage', 'elapsed_seconds', 'message')})
-                        save()
-                    if job['state'] == 'COMPLETE':
-                        return job
-                    if job['state'] in ('FAILED', 'INTERRUPTED', 'CANCELLED'):
-                        raise AssertionError('Full report did not import: ' + str(job.get('error')))
-                elif now - started > 30:
-                    raise AssertionError('Studio did not register the uploaded report')
-                if now - last_change > 180 or now - started > 1200:
-                    raise TimeoutError(f'Full report import stalled or exceeded its budget: {last}')
-                page.wait_for_timeout(1000)
+            try:
+                return import_from_ui(page, api, package, trace)
+            finally:
+                save()
         def select_variable():
             link('变量与风险')
             page.get_by_label('查找变量、文件或规范身份',exact=True).fill('g_counter')

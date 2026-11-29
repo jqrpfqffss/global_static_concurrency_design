@@ -96,10 +96,33 @@ def main():
         page.get_by_role('button',name='检查并扫描',exact=True).click()
         return wait(lambda:next((t for t in api('/tasks')['items'] if t['id'] not in known),None),30)
     def completed(page,task):
-        def terminal():
-            value=api('/tasks/'+task['id'])
-            return value if value['state'] not in {'RUNNING','STOP_REQUESTED'} else None
-        value=wait(terminal);assert value['state']=='COMPLETE' and value['published'],value.get('error',value['state'])
+        began = advanced = time.monotonic()
+        previous = None
+        samples = r.setdefault('completion_progress', {}).setdefault(task['id'], [])
+        folder = data/'scans'/task['scan_id']
+        while True:
+            value = api('/tasks/'+task['id'])
+            now = time.monotonic()
+            if value['state'] not in {'RUNNING', 'STOP_REQUESTED'}:
+                break
+            output = {}
+            for name in ('run.log', 'cmake-configure.log', 'cmake-build.log', 'scan_state.json',
+                         'input_manifest.json', 'input_closure.json', 'manifest.json', 'scan.db'):
+                path = folder/name
+                try:
+                    state = path.stat()
+                except FileNotFoundError:
+                    continue
+                output[name] = (state.st_size, state.st_mtime_ns)
+            if output != previous:
+                samples.append(dict(seconds=round(now-began, 2), files=output))
+                advanced = now
+                previous = output
+                save()
+            if now-advanced > 240 or now-began > 1200:
+                raise TimeoutError(f"扫描 {task['id']} 未完成，最近观测到的产物为 {output}")
+            page.wait_for_timeout(600)
+        assert value['state']=='COMPLETE' and value['published'],value.get('error',value['state'])
         expect(page.get_by_role('button',name='打开扫描结果',exact=True)).to_be_visible(timeout=30000)
         EvidenceProvider(data/'scans'/value['scan_id']/'scan.db').validate(deep=True);return value
     def actual_worker(task):

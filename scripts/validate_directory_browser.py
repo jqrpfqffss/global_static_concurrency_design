@@ -143,8 +143,8 @@ def main():
         assert value['project']['root']==str(fixture)
         assert value['analysis']['include_dirs']==['Keep, manual',included] and value['analysis']['exclude_dirs']==['Vendor First','范围, 099']
         raw=raw.replace('analysis:\n','analysis:\n  allow_external_toolchain: true\n',1)+'\n# 保留用户原文\nfuture: {enabled: true, label: "on"}\n'
-        editor.fill(raw);button('检查配置与工具路径').click();expect(button('保存独立配置')).to_be_enabled()
-        button('保存独立配置').click();expect(page.get_by_role('status').filter(has_text='配置已保存')).to_be_visible()
+        from validate_release_workflow import check_and_save_profile
+        editor.fill(raw);receipt['saved_profile']=check_and_save_profile(page)
         profile_path=next((slot/'projects').glob('*/profiles/*.yaml'));assert profile_path.read_bytes().decode()==raw
         page.reload();button('F030 目录选择 · 打开完整 YAML').click();expect(editor).to_have_value(raw)
         button('上一步').click();expect(field('变量定义纳入目录（每行一个，空表示全部）')).to_have_value('Keep, manual\n'+included)

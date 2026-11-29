@@ -111,7 +111,12 @@ def main():
         def download_row(row,label,suffix):
             detail=actions(row)
             detail.get_by_role('button',name=label,exact=True).click()
-            detail.get_by_role('link',name='前往数据与共享').click(timeout=30000)
+            target_link=detail.get_by_role('link',name='前往数据与共享')
+            expect(target_link).to_be_visible(timeout=30000)
+            if '增量' in label:
+                detail.get_by_role('button',name='关闭窗口',exact=True).click()
+                target_link=page.get_by_role('link',name='前往数据与共享')
+            target_link.click(timeout=30000)
             # Export jobs are listed newest first; check the downloaded binding below.
             with page.expect_download(timeout=90000) as event:
                 page.get_by_role('button',name='下载结果包',exact=True).first.click(timeout=90000)
@@ -148,6 +153,10 @@ def main():
         page.get_by_label('核心声明',exact=True).fill('此原配置没有此核心声明');button('查询历史').click();count(0,0);ready()
         expect(page.get_by_text('没有匹配归档。',exact=False)).to_be_visible();shot('04-empty-explicit-no-safety-claim')
         passed('missing_core_is_not_invented_and_empty_filter_has_recovery_action')
+        button('清空筛选').click();count(24,20);ready()
+        advanced()
+        page.get_by_label('Git ref / 提交',exact=True).fill('commit-unrepresented-in-this-archive-20261128')
+        button('查询历史').click();count(0,0);ready()
         button('清空筛选').click();count(24,20);ready()
         row=page.get_by_role('row',name='归档 '+chosen,exact=True)
         package=download_row(row,'导出标准完整包','selected-archive.ecra-report')
@@ -210,6 +219,23 @@ def main():
             assert actual['counts']==dict(expected_counts) and actual['total']==len(base_symbols.keys()|current_symbols.keys())
             expect(comparison).to_contain_text(base_id);expect(comparison).to_contain_text(current_id)
             expect(comparison).to_contain_text('本轮未观察到不等于已修复')
+            comparison.get_by_role('button',name='查看双方构建身份与完整根摘要',exact=True).click()
+            identities_dlg=page.get_by_role('dialog',name='双方构建身份与完整根摘要')
+            for root_row in actual['roots']:
+                for side in ('before','after'):
+                    if root_row.get(side):
+                        expect(identities_dlg).to_contain_text(root_row[side]['hash'])
+            identities_dlg.get_by_role('button',name='关闭窗口',exact=True).click()
+            rule='**/api/history/compare?*'
+            def temporary_failure(request):
+                request.fulfill(status=503,content_type='application/json',body='{"error":"isolated acceptance read failure"}')
+            page.route(rule,temporary_failure)
+            comparison.get_by_role('button',name='查询对比',exact=True).click()
+            expect(comparison.get_by_role('alert')).to_contain_text('isolated acceptance read failure')
+            page.unroute(rule,temporary_failure)
+            comparison.get_by_role('button',name='重试对比',exact=True).click()
+            expect(comparison.get_by_role('alert')).to_have_count(0)
+            expect(comparison).to_contain_text('匹配 '+str(actual['total'])+' 个对象')
             shot('09-real-archive-comparison-direction-and-counts');passed('two_real_native_archives_compare_exact_canonical_union_and_conservative_full_fingerprints')
             first_rows=[row.get_attribute('aria-label') for row in comparison.locator('.comparison-row').all()]
             if actual['total']>50:
@@ -262,6 +288,9 @@ def main():
             passed('comparison_direction_survives_real_reload_and_1366_controls_remain_visible')
             page.get_by_role('button',name='返回历史检索',exact=True).click();ready()
             expect(page.get_by_text('当前对比基准：',exact=False)).to_contain_text(base_id)
+            button('清除基准').click()
+            expect(button('清除基准')).to_have_count(0)
+            result['checked_controls']=['F10-HistoryCenter-001','F10-HistoryCenter-008','F10-HistoryCenter-015','F10-HistoryCenter-020','F10-HistoryComparison-002','F10-HistoryComparison-003']
             find_history(current_id).get_by_role('button',name='设为对比基准',exact=True).click()
             find_history(base_id).get_by_role('button',name='与基准对比',exact=True).click()
             expect(page.get_by_role('region',name='历史对象对比',exact=True).locator('.comparison-rows')).to_be_visible(timeout=30000)

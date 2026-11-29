@@ -15,17 +15,19 @@ import time
 import traceback
 import urllib.request
 
-TOOL=Path(__file__).resolve().parents[1];sys.path.insert(0,str(TOOL))
-from ecra.report_package import sha256
-from ecra.scan_store import EvidenceProvider
-from ecra.workspace import no_links,studio_data_root
+TOOL=Path(__file__).resolve().parents[1]
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ['source','work','evidence']:parser.add_argument('--'+name,type=Path,required=True)
     parser.add_argument('--engine',type=Path,default=TOOL);parser.add_argument('--python',type=Path,default=Path(sys.executable))
-    args=parser.parse_args();original=no_links(args.source.resolve())
+    args=parser.parse_args()
+    sys.path.insert(0,str(args.engine.resolve()))
+    from ecra.report_package import sha256
+    from ecra.scan_store import EvidenceProvider
+    from ecra.workspace import no_links,studio_data_root
+    original=no_links(args.source.resolve())
     work=studio_data_root(args.work.resolve());work.mkdir(parents=True,exist_ok=False)
     output=no_links(args.evidence.resolve());output.mkdir(parents=True,exist_ok=False)
     (work/'controller.py').write_bytes(Path(__file__).read_bytes())

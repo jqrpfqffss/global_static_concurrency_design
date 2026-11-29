@@ -15,10 +15,7 @@ import time
 import traceback
 import urllib.request
 
-TOOL=Path(__file__).resolve().parents[1];sys.path.insert(0,str(TOOL))
-from ecra.report_package import sha256
-from ecra.scan_store import EvidenceProvider
-from ecra.human_reviews import ReviewStore
+TOOL=Path(__file__).resolve().parents[1]
 
 
 def main():
@@ -29,6 +26,10 @@ def main():
     parser.add_argument('--engine',type=Path,default=TOOL)
     parser.add_argument('--python',type=Path,default=Path(sys.executable))
     args=parser.parse_args()
+    sys.path.insert(0,str(args.engine.resolve()))
+    from ecra.report_package import sha256
+    from ecra.scan_store import EvidenceProvider
+    from ecra.human_reviews import ReviewStore
     work=args.work.resolve();work.mkdir(parents=True,exist_ok=False)
     output=args.evidence.resolve();output.mkdir(parents=True,exist_ok=False)
     source=work/'legacy-source';source.mkdir()
@@ -39,6 +40,8 @@ def main():
     # Deliberate untrusted-content fixture in the owned byte copy only.
     note='000-历史复核说明.txt'
     (source/note).write_text('历史说明 <script>window.legacyInjected=true</script>\n'+'仅查看原字节，不能执行。'*1500,encoding='utf-8')
+    for index in range(53):
+        (source/f'900-audit-{index:02d}.txt').write_text(f'preserved original audit entry {index}',encoding='utf-8')
     root=json.loads((source/'scan_state.json').read_text(encoding='utf-8'))['project_root']
     source_hashes={str(file.relative_to(source)):sha256(file) for file in source.rglob('*') if file.is_file()}
     session=work/'data/work/session.json';log=(work/'server.log').open('w',encoding='utf-8')
@@ -68,6 +71,30 @@ def main():
             page.on('pageerror',lambda e:receipt['page_errors'].append(str(e)))
             page.on('request',lambda r:receipt['external_requests'].append(r.url) if not r.url.startswith(base) else None)
             def shot(name):page.screenshot(path=str(output/(name+'.png')),full_page=True)
+            def run_migration(panel, expected):
+                with page.expect_response(lambda r: r.request.method=='POST' and r.url==base+'/api/migrations') as started:
+                    panel.get_by_role('button',name='开始只读迁移',exact=True).click()
+                response=started.value
+                assert response.ok, response.text()
+                ident=response.json()['id']
+                changes=[]
+                receipt.setdefault('migration_jobs',[]).append({'id':ident,'expected':expected,'progress':changes})
+                since=time.monotonic();last_change=since;previous=None
+                while True:
+                    now=time.monotonic()
+                    status=page.request.get(base+'/api/migrations/'+ident,headers={'X-ECRA-Session':info['token']})
+                    assert status.ok, status.text()
+                    job=status.json()
+                    observed={k:job[k] for k in ('state','stage','message','files','total','error') if k in job}
+                    if observed!=previous:
+                        changes.append(dict(seconds=round(now-since,2),**observed))
+                        previous=observed;last_change=now
+                    if job['state']!='RUNNING':
+                        assert job['state']==expected, observed
+                        return
+                    if now-last_change>240 or now-since>720:
+                        raise TimeoutError(f'Legacy job {ident} after {now-since:.1f}s, last progress {now-last_change:.1f}s ago: {observed}')
+                    page.wait_for_timeout(500)
             try:
                 page.goto(info['url']);expect(page.get_by_role('heading',name='开始使用 ECRA Studio')).to_be_visible()
                 page.get_by_role('link',name='数据与共享',exact=True).click();page.get_by_role('tab',name='旧结果迁移',exact=True).click()
@@ -84,8 +111,8 @@ def main():
                 migration.get_by_role('button',name='检查旧目录与归属',exact=True).click()
                 expect(migration.get_by_label('旧迁移计划',exact=True)).to_contain_text('归属匹配')
                 shot('01-legacy-owner-and-plan')
-                migration.get_by_role('button',name='开始只读迁移',exact=True).click()
-                expect(migration.get_by_role('button',name='打开迁移结果',exact=True)).to_be_visible(timeout=120000)
+                run_migration(migration,'COMPLETE')
+                expect(migration.get_by_role('button',name='打开迁移结果',exact=True)).to_be_visible()
                 shot('02-legacy-real-conversion-complete')
                 migration.get_by_role('button',name='打开迁移结果',exact=True).click()
                 expect(page.get_by_role('heading',name='先处理需要核实的变量',exact=True)).to_be_visible()
@@ -117,7 +144,19 @@ def main():
                 receipt['tests'].append('converted_archive_decision_and_position_survive_reopen')
                 page.get_by_role('link',name='数据与共享',exact=True).click();page.get_by_role('tab',name='旧结果迁移',exact=True).click()
                 archive=page.locator('section[aria-label="旧归档原文件与复核历史"]')
-                archive.locator('article').filter(has_text=note).get_by_role('button',name='查看归档片段',exact=True).click()
+                rows=archive.locator('article')
+                expect(rows).to_have_count(50)
+                first_names=rows.locator('strong.identity').all_text_contents()
+                archive.get_by_role('button',name='下一页旧文件',exact=True).click()
+                expect(rows.first.locator('strong.identity')).not_to_have_text(first_names[0])
+                second_names=rows.locator('strong.identity').all_text_contents()
+                assert set(first_names+second_names)=={p.replace('\\','/') for p in source_hashes}
+                archive.get_by_role('button',name='上一页旧文件',exact=True).click()
+                expect(rows.first.locator('strong.identity')).to_have_text(first_names[0])
+                note_row=rows.filter(has_text=note)
+                note_row.get_by_text('文件 SHA-256',exact=True).click()
+                expect(note_row.locator('small.identity')).to_have_text(source_hashes[note])
+                note_row.get_by_role('button',name='查看归档片段',exact=True).click()
                 preview=page.get_by_role('dialog',name='旧审计文件内容',exact=True)
                 expect(preview.locator('.legacy-preview')).to_contain_text('<script>window.legacyInjected=true</script>')
                 assert page.evaluate('window.legacyInjected') is None
@@ -127,14 +166,32 @@ def main():
                 assert page.evaluate('window.legacyInjected') is None
                 shot('04-legacy-opaque-audit-segments')
                 expect(span).to_contain_text(f'字节 {first_end}–')
+                preview.get_by_role('button',name='返回文件开头',exact=True).click()
+                expect(span).to_contain_text(f'字节 0–{first_end} /')
+                expect(preview.locator('.legacy-preview')).to_contain_text('历史说明')
                 preview.get_by_role('button',name='关闭窗口',exact=True).click()
+                canonical=archive.get_by_role('button',name='查看完整权威证据',exact=True)
+                if not canonical.count():
+                    archive.get_by_role('button',name='下一页旧文件',exact=True).click()
+                canonical.first.click()
+                expect(page.get_by_role('heading',name='覆盖与诊断',exact=True)).to_be_visible()
+                page.get_by_role('link',name='项目概览',exact=True).click()
+                page.get_by_role('button',name='查看旧文件与复核历史',exact=True).click()
+                page.get_by_role('tab',name='旧结果迁移',exact=True).click()
+                expect(archive).to_be_visible()
+                history=migration.locator('details').filter(has=page.get_by_text('迁移历史与中断诊断',exact=True))
+                history.locator('summary').click()
+                history.get_by_role('button',name='刷新迁移历史',exact=True).click()
+                history.get_by_role('button',name='查看迁移记录',exact=True).first.click()
+                expect(migration.get_by_label('旧迁移执行状态',exact=True)).to_contain_text('迁移完成')
+                receipt['checked_controls']=['F07-App-003','F10-LegacyArchive-001','F10-LegacyArchive-003','F10-LegacyArchive-004','F10-LegacyArchive-005','F10-LegacyArchive-006','F10-LegacyArchive-007','F10-MigrationCenter-007','F10-MigrationCenter-008','F10-MigrationCenter-009']
                 receipt['tests'].append('opaque_original_audits_paginate_without_script_execution')
                 migration.get_by_label('旧结果目录（绝对路径）',exact=True).fill(str(source))
                 migration.get_by_label('旧记录中的原工程目录',exact=True).fill(root)
                 migration.get_by_role('button',name='检查旧目录与归属',exact=True).click()
                 expect(migration.get_by_label('旧迁移计划',exact=True)).to_be_visible()
-                migration.get_by_role('button',name='开始只读迁移',exact=True).click()
-                expect(migration.get_by_text('相同来源已导入：打开已有归档，原人工确认保留。',exact=True)).to_be_visible(timeout=120000)
+                run_migration(migration,'COMPLETE')
+                expect(migration.get_by_text('相同来源已导入：打开已有归档，原人工确认保留。',exact=True)).to_be_visible()
                 assert len(list((work/'data/scans').iterdir()))==1
                 assert len(store.history(symbol))==1 and sha256(scan/'scan.db')==static_hash
                 assert source_hashes=={str(f.relative_to(source)):sha256(f) for f in source.rglob('*') if f.is_file()}
@@ -144,8 +201,8 @@ def main():
                 (source/'facts.json').write_text('{"variables":[',encoding='utf-8')
                 migration.get_by_role('button',name='检查旧目录与归属',exact=True).click()
                 expect(migration.get_by_label('旧迁移计划',exact=True)).to_be_visible()
-                migration.get_by_role('button',name='开始只读迁移',exact=True).click()
-                expect(migration.get_by_role('alert')).to_be_visible(timeout=120000)
+                run_migration(migration,'FAILED')
+                expect(migration.get_by_role('alert')).to_be_visible()
                 expect(migration.get_by_label('旧迁移执行状态',exact=True)).to_contain_text('迁移失败')
                 assert len(list((work/'data/scans').iterdir()))==1
                 assert sha256(scan/'scan.db')==static_hash and len(store.history(symbol))==1

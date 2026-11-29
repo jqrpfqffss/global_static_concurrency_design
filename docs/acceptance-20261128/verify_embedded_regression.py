@@ -19,7 +19,9 @@ GROUPS={
     'git':['test_independent_git'],
     'legacy':['test_multicore_publication'],
     'targets':['test_object_firmware_target','test_mingw_cmake_target'],
-    'generated':['test_working_cmake_full']
+    'generated':['test_working_cmake_full'],
+    'dependencies':['test_build_preflight'],
+    'archive':['test_human_reviews']
 }
 
 

@@ -328,18 +328,23 @@ class PortableCMakeTests(unittest.TestCase):
             self.assertEqual(result['path'],str(outside))
 
     def test_isolated_build_path_retains_windows_and_excludes_host(self):
+        mingw = self.root/'tools/mingw/bin'
+        mingw.mkdir(parents=True, exist_ok=True)
         with patch('ecra.portable.bundle_root',return_value=self.root), patch.dict(os.environ,PATH='X:/foreign/gcc'):
             env = tool_environment()
             self.assertNotIn('foreign',env['PATH'])
             self.assertIn('System32',env['PATH'])
-            self.assertIn(str(self.root/'tools/mingw/bin'),env['PATH'])
+            self.assertTrue(any(p.is_dir() and p.samefile(mingw) for p in map(Path, env['PATH'].split(os.pathsep))))
             self.assertEqual(os.environ['PATH'],'X:/foreign/gcc') # OpenCode keeps it
 
     def test_unix_make_lookup_uses_isolated_search_path(self):
+        mingw = self.root/'tools/mingw/bin'
+        mingw.mkdir(parents=True, exist_ok=True)
         with patch('ecra.portable.bundle_root',return_value=self.root), \
              patch('ecra.portable.shutil.which',return_value=None) as which:
             self.assertEqual(tool_path('make'),'make')
-            self.assertIn(str(self.root/'tools/mingw/bin'),which.call_args.kwargs['path'])
+            search = (Path(value) for value in which.call_args.kwargs['path'].split(os.pathsep))
+            self.assertTrue(any(p.is_dir() and p.samefile(mingw) for p in search))
 
     @unittest.skipUnless(os.name == 'nt','Windows filesystem alias required')
     def test_unicode_make_alias_reaches_the_same_files(self):

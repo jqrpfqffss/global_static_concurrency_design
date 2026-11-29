@@ -9,6 +9,8 @@ import re
 import shutil
 import sqlite3
 import sys
+import time
+from urllib.parse import parse_qs
 import traceback
 import uuid
 
@@ -54,11 +56,13 @@ def main():
         browser=pw.chromium.launch(channel='chrome')
         c=browser.new_context(viewport=dict(width=1380,height=820),permissions=['clipboard-read','clipboard-write'])
         page=c.new_page();page.set_default_timeout(25000)
-        last_list={}
+        lists=[]
+        checked_lists=0
         def actual_list(response):
             if '/symbols?' not in response.url or 'limit=5&review_scope=pending' in response.url or response.status!=200:return
             body=response.json()
-            if 'items' in body and 'total' in body:last_list.update(ids={v['symbol_id'] for v in body['items']},total=body['total'])
+            if 'items' in body and 'total' in body:
+                lists.append(dict(ids={v['symbol_id'] for v in body['items']}, total=body['total'], query=response.url.split('?',1)[1]))
         page.on('response',actual_list)
         def btn(name,scope=None):return (scope or page).get_by_role('button',name=name,exact=True)
         def nav(title):page.get_by_role('link',name=title,exact=True).click()
@@ -66,11 +70,19 @@ def main():
             page.goto(url);nav('历史与对比')
             page.get_by_label('归档 '+source.name,exact=True).get_by_role('button',name='打开结果').click()
             expect(page.get_by_role('heading',name='按优先级查看与处理')).to_be_visible(timeout=60000)
-        def matches(name, ids):
+        def matches(name, ids, requested=None):
+            nonlocal checked_lists
             # The UI lists names and definition positions. Together they separate both same-name static variables.
             expect(page.locator('.list-panel .page-controls')).to_contain_text(f'匹配 {len(ids)} 项 · ',timeout=30000)
             cards=page.locator('.symbol');expect(cards).to_have_count(len(ids))
-            assert last_list.get('ids')==ids and last_list.get('total')==len(ids),(name,last_list,ids)
+            until=time.monotonic()+15
+            while not any(reply['ids']==ids and reply['total']==len(ids) and
+                          (requested is None or any(requested in values for values in parse_qs(reply['query']).values()))
+                          for reply in lists[checked_lists:]):
+                if time.monotonic()>until:
+                    raise AssertionError((name, lists[checked_lists:], ids))
+                page.wait_for_timeout(100)
+            checked_lists=len(lists)
             def display(key):return symbols[key].get('qualified_name') or symbols[key]['name']
             expected=sorted((display(k),symbols[k]['definition_file'],symbols[k]['definition_line']) for k in ids)
             actual=[]
@@ -88,7 +100,7 @@ def main():
             else:
                 f.fill(value);f.press('Enter')
             if view.is_visible():btn('查看结果',view).click()
-            matches(label,ids)
+            matches(label,ids,requested=value)
         try:
             with studio(engine,data,dest) as (url,api):
                 open_archive(url)

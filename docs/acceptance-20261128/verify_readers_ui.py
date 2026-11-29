@@ -17,7 +17,7 @@ def main():
     args=parser.parse_args()
     engine,package,source,scripts,folder=[getattr(args,key).resolve() for key in ('engine','package','source','scripts','evidence')]
     sys.path.insert(0,str(scripts))
-    from validate_release_workflow import studio
+    from validate_release_workflow import import_from_ui, studio
     folder.mkdir(parents=True,exist_ok=False)
     data=engine/'workspace/data-roots'/('reader-'+uuid.uuid4().hex[:8])
     proof=dict(engine=str(engine),data=str(data),package=str(package),package_sha256=hashlib.sha256(package.read_bytes()).hexdigest(),tests=[],passed=False)
@@ -35,7 +35,7 @@ def main():
             expect(page.locator('.detail-heading h2')).to_have_text('g_counter')
         with studio(engine,data,folder) as (url,api):
             page.goto(url);page.get_by_role('link',name='数据与共享',exact=True).click()
-            page.locator('input[accept=".ecra-report"]').set_input_files(package)
+            import_from_ui(page,api,package,proof.setdefault('import_progress',[]))
             button('打开导入归档').first.click(timeout=150000);select()
             button('定位此访问代码').first.click()
             pane=page.get_by_role('region',name='带行号的归档源码',exact=True)

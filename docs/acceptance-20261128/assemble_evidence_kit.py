@@ -61,7 +61,7 @@ def main():
     def collect(p,key=None):
         p=p.resolve()
         if not p.is_file():return None
-        if p.suffix.lower() not in {'.json','.csv','.png','.xml','.log','.txt','.exit','.md','.py','.vue','.vmx','.sha256','.yaml'}:
+        if p.suffix.lower() not in {'.json','.csv','.png','.xml','.log','.txt','.exit','.md','.py','.ps1','.vue','.vmx','.sha256','.yaml'}:
             raise ValueError('Unexpected evidence file type '+p.suffix)
         name=key or key_for(p)
         if name in contents:return name
@@ -100,8 +100,11 @@ def main():
     for name in ('matrix.csv','controls.csv'):
         with (docs/name).open(encoding='utf-8-sig',newline='') as source:
             rows=list(csv.DictReader(source))
+        reference_columns = [key for key in rows[0] if
+                             key in ('证据位置', '历次证据') or key.endswith('逐控件证据')]
         for r in rows:
-            r['证据位置']='；'.join(select(it) for it in r['证据位置'].split('；') if it)
+            for column in reference_columns:
+                r[column]='；'.join(select(it) for it in r[column].split('；') if it)
         output=io.StringIO(newline='')
         writer=csv.DictWriter(output,fieldnames=rows[0].keys());writer.writeheader();writer.writerows(rows)
         put(name,output.getvalue().encode('utf-8-sig'))
@@ -170,8 +173,11 @@ def main():
     collect(args.packaging_receipt,'release/formal-build.json')
     collect(submitted.with_name(submitted.name+'.receipt.json'),'release/'+submitted.name+'.receipt.json')
     for p in sorted(docs.glob('verify_*.py')):collect(p,'checks/'+p.name)
+    for p in (docs/'verify_windows_delivery.ps1', docs/'build_reader_fixture.py'):
+        collect(p,'checks/'+p.name)
     collect(Path(__file__),'checks/assemble_evidence_kit.py')
     for p in sorted((src/'scripts').glob('validate_*.py')):collect(p,'checks/scripts/'+p.name)
+    collect(src/'tests/test_portable_build.py','checks/tests/test_portable_build.py')
     head=subprocess.check_output(['git','-C',str(src),'rev-parse','HEAD'],text=True).strip()
     put('版本.json',json.dumps(dict(product=packaged['head'],qa_commit_at_collection=head,final_zip_sha256=packaged['sha256'],release_files=documented,unresolved_references=sorted(unresolved)),ensure_ascii=False,indent=2).encode('utf8'))
     index=io.StringIO(newline='')

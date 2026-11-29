@@ -94,11 +94,19 @@ def main():
                 assert all(len(branch) == 2 and branch[0] == original_events[0] for branch in forks)
                 assert forks[0][-1]['parents'] == forks[1][-1]['parents'] == [original_events[0]['event_id']]
                 save('两个独立服务签署同一原事件的两个分支，两份原始静态库一致')
+                link(pages[0],'项目概览')
+                button(pages[0],'人工确认有风险 1').click()
+                expect(pages[0].locator('.symbol')).to_have_count(1)
+                expect(pages[0].locator('.symbol').first).to_contain_text('g_counter')
                 delta = download(pages[0], '导出人工确认增量', evidence / 'branch.ecra-review-delta')
                 second = pages[1]
                 link(second, '数据与共享')
                 second.locator('input[accept=".ecra-review-delta"]').set_input_files(delta)
                 expect(second.get_by_text('人工确认已合并', exact=True).first).to_be_visible(timeout=90000)
+                link(second,'项目概览')
+                button(second,'人工记录冲突 1').click()
+                expect(second.locator('.symbol')).to_have_count(1)
+                expect(second.locator('.symbol').first).to_contain_text('g_counter')
                 variable(second)
                 form = second.get_by_label('依据 / 修改或撤销理由', exact=True)
                 if not form.is_visible():
@@ -112,7 +120,7 @@ def main():
                 assert merged[-1]['decision'] == 'NEED_MORE_EVIDENCE'
                 assert read_events(ledgers[0]) == forks[0]
                 save('合并真实增量后保留双头冲突，显式和解事件引用两份父事件')
-                # A new, explicitly unreferenced object is the only purgeable test input.
+                # Only test-generated, unreferenced object bytes are eligible for this operation.
                 payload = (b'ECRA unreferenced acceptance object\n' * 60000)
                 name = sha256(payload).hexdigest()
                 extras = [scan / 'evidence' / name for scan in scans]
@@ -120,13 +128,31 @@ def main():
                 for path in extras:
                     with path.open('xb') as stream:
                         stream.write(payload)
+                extra_bytes={name:len(payload)}
+                for i in range(52):
+                    raw=f'Unreferenced private acceptance attachment {i:02d}.'.encode()
+                    ident=sha256(raw).hexdigest()
+                    with (scans[1]/'evidence'/ident).open('xb') as stream:
+                        stream.write(raw)
+                    extra_bytes[ident]=len(raw)
                 link(second, '数据与共享')
                 second.get_by_role('tab', name='空间与清理').click()
+                with second.expect_response(lambda resp:resp.url.endswith('/api/storage') and resp.ok):
+                    button(second,'更新空间占用').click()
+                expect(second.get_by_text('采样时间',exact=False).first).not_to_contain_text('尚未读取')
                 panel = second.get_by_role('region', name='安全空间整理')
                 def preview():
                     button(panel, '生成回收预览').click()
-                    expect(panel.get_by_text('SHA-256：' + name, exact=True)).to_be_visible(timeout=90000)
-                    expect(panel.locator('.cleanup-files article')).to_have_count(1)
+                    entries=panel.locator('.cleanup-files article')
+                    expect(entries).to_have_count(50,timeout=90000)
+                    current=lambda:set(entries.locator('p.identity').filter(has_text='SHA-256：').all_text_contents())
+                    first=current()
+                    button(panel,'下一页候选').click()
+                    expect(entries).to_have_count(3)
+                    assert first|current()=={'SHA-256：'+x for x in extra_bytes}
+                    button(panel,'上一页候选').click()
+                    expect(entries).to_have_count(50)
+                    assert current()==first
                 def quarantine():
                     panel.get_by_role('checkbox').check()
                     button(panel, '确认隔离暂存').click()
@@ -137,7 +163,8 @@ def main():
                 button(panel, '恢复原路径').click()
                 expect(panel.get_by_role('heading', name='已恢复', exact=True)).to_be_visible(timeout=90000)
                 assert digest(extras[1]) == name
-                save('按实际引用预览一个回收对象，隔离再恢复后字节一致，另一运行的数据保留')
+                assert all(digest(scans[1]/'evidence'/key)==key for key in extra_bytes)
+                save('53 个无引用测试对象跨页逐一核对，隔离后恢复的全部字节一致，另一数据根的同名文件保留')
                 preview()
                 quarantine()
                 panel.get_by_role('checkbox').check()
@@ -146,7 +173,14 @@ def main():
                 second.screenshot(path=evidence / '02-after-purge.png')
                 assert not extras[1].exists() and digest(extras[0]) == name
                 assert all(digest(scans[1] / 'evidence' / key) == value for key, value in protected.items())
-                result.update(released_bytes=len(payload), kept_evidence_files=len(protected), static_sha256=static,
+                assert all(not (scans[1]/'evidence'/key).exists() for key in extra_bytes)
+                panel.get_by_text('整理历史与故障恢复',exact=True).click()
+                button(panel,'刷新整理历史').click()
+                history=panel.locator('.history-row').filter(has_text='永久释放')
+                button(history.first,'查看计划与恢复').click()
+                expect(panel.get_by_role('heading',name='释放结束')).to_be_visible()
+                result['checked_controls']=['F08-App-001','F08-App-002','F07-App-060','F11-CleanupCenter-002','F11-CleanupCenter-003','F11-CleanupCenter-008','F11-CleanupCenter-009','F11-CleanupCenter-010']
+                result.update(released_bytes=sum(extra_bytes.values()),release_count=len(extra_bytes), kept_evidence_files=len(protected), static_sha256=static,
                               object_sha256=name, merged_events=len(merged))
                 save('永久释放仅移除被验证为无引用的样例对象，其余归档证据保持逐字节一致')
             with studio(engine, roots[1], evidence) as (url, _):

@@ -26,6 +26,11 @@
 |I18|在界面选定真实 H745 的 CM7 和 CM4 原生批次与 ELF，两个原批次各有私有变量，合并时却用第一个核心的 scope 重新取数，可能丢掉另一侧私有成员或因工具当前目录找不到固件而失败|多核组装复用单核提取的后处理，默认以工具启动目录为项目根、重读当前源文件和预处理，且重复应用单核范围。历史归档只授权使用当时的固定证据|ecra/multicore.py、ecra/missing_source.py 及抽取/分类共用的归档路径。合并从所选原始归档恢复每个核心的作用域、函数身份和失败证据，失去依据的位置保留未知。原生独立单核扫描仍读取其真实输入。提交 ae0386c|linked-cores-source-b/receipt.json、linked-choices.log、tests/test_multicore_publication.py|linked-cores-source-c/receipt.json、linked-cores-source-r7/receipt.json。两个 Cortex-M 的共享字为 0x38000000 / 4 字节，last_cm7 和 last_cm4 各自保留；linked-retry-r6/receipt.json 记录失败任务原位重试及两个未更改的原始数据库 SHA|
 |I19|在旧归档中保留两个失败的同名编译变体，缺少可区分的 TU 编号。其中只有一个变体的预处理成功；合并后检查 mailbox，被错误排除|把 (source_file,tu_id) 当成唯一键的字典覆盖了先前记录。最后一份成功的标识符集同时被用作多个变体的证据，可能将不确定的共享访问漏报|ecra/missing_source.py、ecra/multicore.py。按已有标识分组保留该组全部证据。无法一一对应的成功证据也要额外保存不可确定项；完整且唯一的映射仍可明确排除无关对象。提交 dab003b|legacy-gap-before.xml 和 legacy-gap-before.log，使用 R6 的冻结源码实测|legacy-gap-after.xml 三项，multicore-r7-complete.xml 25 项及 14 个子用例；linked-cores-source-r7/receipt.json 双核真实构建、合并、重开。对该旧格式降低确信程度，保留用户判断所需证据|
 |I20|扫描任务页中已选择手动预算并输入 9 GiB，第一条真实任务详情随后返回，面板自行合拢，输入不可见|TaskCenter.vue 将原生 details 的 open 与异步 detail 反向绑定。用户在读取期间已开始编辑，响应抵达仍强制改变展开状态|只按进入页面时已有的任务焦点决定初始展开状态。之后保留原生展开或合拢；预算范围、执行门禁和实际资源策略保留。重编译前端及随包静态资源。提交 5dec611|task-form-source-a.log、budget-observe-old-b/receipt.json 和前后截图，使用真实响应仅控制返回时机|budget-observe-fixed-b/receipt.json 前后 9 GiB 仍可见；task-form-source-d/receipt.json 实际以 8 GiB 运行并检查两项变量、诊断包、服务重开，npm run build 成功|
+|I21|同一真实合成固件的两份模型结果分别把双侧 ++ 判为安全，或引用相邻变量的行号。随后一次模型把函数声明当作排除抢占的证据，另一回合填入归档中不存在的路径|旧契约验证引用行存在，未充分核对行上操作的对象。修格式时禁读源码，不能纠正事实引用。若直接归档，错误的“安全”会覆盖用户看到的模型结论|ecra/native_review_packet.py、review_contract.py、review.py、review_sources.py 和归档读取。新包以原生访问、抢占及实际代码构造有版本的读改写对。目标不符、函数入口和无关递增均不能证明互斥。允许一次有界的引用源码复核。超时落 TECH_FAILED。旧收据使用其原契约验证|review-rmw-before.json，R9A-model.json，R9A2-model.json|R9-rmw-oracles.json 逐条重放 3 份不当结论及 1 份实证结论。新规则拦住前三份。R9A3 的真实 300 秒超时保留。R9A4 从界面仅重试该项，返回 CONFIRMED，真实文件行 10 和 18 均为 ++events。原有 22 个会话保留。模型自然语言另写错两处括号行号，原文和人工核对同时保留。r9-citation-typed-site-tests.xml|
+|I22|解压到深层中文带空格目录后，INAV 的 Ruby 生成步骤把两个本应为单个路径的参数拆开，H743 编译失败|固件自带脚本再次拼接命令行。完整引用外层 CMake 调用不足以改变生成器中的路径拼写，部分卷没有可用 8.3 短名|ecra/windows_build_alias.py、portable.py、workspace.py。优先使用原有可用短路径，需要时为本登录会话创建空闲的临时驱动器别名并核对物理指向。最后一个使用者退出时由 Windows 释放。数据仍在所选工具目录。缓存将实际使用的路径纳入比较|R8B-h743.log，R9-development-engine.json|temporary-build-spelling-proof.json 验证同目录、跨进程共用和最后持有者异常退出。R9-development-h743-compiled.json 记录实际链接、388 个 TU 和无缺失输入。R9-dev-embedded-targets/receipt.json 验证真实 arm-gcc、Ninja 和 MinGW 目标|
+|I23|深层 Portable 中建立 Git worktree 失败。仅从短别名启动同一命令仍报 Git 内部 gitdir 路径过长|Git 会在管理记录中写入解析后的物理路径。原私有镜像层级过深。扫描和 OpenCode 恢复必须使用同一个管理仓库|ecra/workspace.py、independent_git.py、studio/opencode_recovery.py。新镜像使用项目专属短路径，并保留旧镜像和原状态账本。发生已确认的内部长度错误时，只在此次没有创建残留工作树的条件下尝试工具所有的持久别名。已有或非本次目录不会被接管|R9-git-spellings.json，R9-git-relative-probe.json，R9-git-compact-probe.json|R9-dev-embedded-git-revision2/git.json 在实际深目录中使用包内 Git 通过 23 项。旧布局、无关目录及状态账本均有回归。r9-frozen-scan-preflight.xml 验证相同输入的 MinGW 自动识别、显式目标和检查点接续|
+|I24|将 1 MiB 的基线备份到可写目录，因可用空间不足 8 GiB 被预先拒绝，旧行为还会改动来源文件的只读属性|备份沿用了大型扫描的固定预留值，且在普通备份流程同时冻结原件|scripts/freeze_native_baseline.py。按实际文件容量检查，独立复制、逐项哈希、以独占名称发布。默认只冻结新副本。显式 --freeze-original 仍支持有意冻结原件。失败保留可诊断的部分副本|r7-final-suite 的备份失败条目|R9-small-volume-independent-backup.json 实测剩余 6,955,991,040 字节，备份 1,048,576 字节并核对 SHA-256。原件可写，副本只读。r9-freeze-regression.xml、r9-observer-and-backup.xml 覆盖失败、恢复和重名保护|
+|I25|650 像素窗口打开主导航后，侧栏盖住同一按钮。鼠标重试 25 秒仍被品牌元素挡住。原 Escape 还会同时关闭当前变量详情|窄窗侧栏从屏幕顶端覆盖页头。按钮的可访问名称只有“展开导航”，状态未区分|studio/src/App.vue、style.css 及编译后的正式前端。侧栏从页头下缘展开，按钮按当前状态显示展开或收起并暴露 aria-expanded。优先收起打开的导航并保留当前变量|R9A-recovery/receipt.json、interrupted.png 和点击拦截详情|R10A-summary-and-menu/receipt.json。真实鼠标开关、Esc 返回同一个变量、两处读取故障转到历史和原位重试、关闭重开均已验证。npm 前端构建记录在 r10-build-navigation.log|
 
 Git 组合回归的 `git-checks.xml` 同时包含 4 个早期失败。对应三个真实目标测试和一个时钟比较测试分别重跑通过，以 `target-fastdisk.xml` 和 `clock-stable.xml` 为准。CMake 4.3.3 的来源及 Windows ICU 的系统归属可在上游核对。[Kitware CMake 4.3.3](https://github.com/Kitware/CMake/releases/tag/v4.3.3) · [Microsoft Windows ICU](https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu-)
 
@@ -48,10 +53,68 @@ Git 组合回归的 `git-checks.xml` 同时包含 4 个早期失败。对应三�
 |把宿主已提供的系统 DLL 当成应随包分发的资产|包已完整却不能发布|排除缺少再分发运行库的残包|精确加入实机验证的系统库名，继续检查每一个包内 PE|按正常打包参数执行|I14，cmake4-pe-verified.json|
 |不同打包模式同时提交到同一目录可能需要操作者手工辨别版本|同一交付目录的并发发布|每套目录、ZIP、收据身份一致，旧包保留|统一占用最终名称，冲突时自动选择新名称|不同任务可以传入同一个输出目录，按实际输出名称交付|I16、publish-order-r4.json、publish-order-r5.json、r5-publication.xml|
 |首次打开多核输入有时还要关闭并重开|进入页面后立即选择已有核心归档|只提交有确切归档及链接证据的核心|首次候选读取独立于整页后台活动，实际读取时显示进度|打开多核合并后直接选择核心批次和 ELF|I17、linked-choices.log、双核心链接与合并收据|
-
 |多核归档合并依赖旧固件路径和第一个核心的范围|固件移动、在另一目录查看，或合并具有不同宏和私有符号的两个核心|合并必须有原始事实、核心身份和实际 ELF 地址证据|按每个归档的真实范围与原始证据组合，缺失证据继续显示未知；失败任务可用同一批原输入重试|选择各自的原生归档和 ELF 后合并；原始输入仍能单独查看|I18、I19，linked-cores-source-r7、linked-retry-r6、legacy-gap-after.xml|
 |后台首次读取强制收起资源表单|输入预算过程中无法继续填写|根据是否有任务选择合适的初始布局|将首次布局与用户主动展开、合拢分开，保留用户当前选择|打开资源预算填写即可，状态刷新持续显示当前稿|I20，budget-observe-fixed-b、task-form-source-d|
-## 仍需的约束
+|缺少 ASCII 8.3 工具根就需要换盘或改路径|固件生成器在中文带空格的安装目录运行|传给第三方生成器的引用有效且实际数据可追溯|对同一真实目录自动选择可用的兼容拼写，核对物理归属并安全释放|保持原文件夹及芯片配置，用原入口构建|I22，R9-development-h743-compiled.json|
+|深目录需要缩短用户选择的安装根以迁就 Git|固定基准扫描及其后续复核|独立 Git 对象、引用和可恢复的 worktree 注册|缩短工具内部管理路径并自动查找旧镜像|安装根和固件目录继续分别选择|I23，R9-dev-embedded-git-revision2/git.json|
+|备份小批次要额外留出 8 GiB，默认冻结原文件|空间适合本次小备份，用户还要继续用原数据|容量、字节独立性和备份完整|按真实复制需求检查容量，逐文件校验，对原件的冻结另设显式参数|给基线备份脚本指定可写目标即可|I24，R9-small-volume-independent-backup.json|
+|窄窗口打开导航后只能换页或使用键盘退出|用鼠标临时看导航，再回原变量|保留当前定位并可返回|保留独立的页头开关，Escape 优先关闭菜单|再次点击“收起导航”或按 Esc|I25，R10A-summary-and-menu/receipt.json|
+
+## 后续现场问题与限制整改
+
+### I26 总览刷新期间点选变量丢失
+
+在资源管理器双击正式 R10，打开教学示例后立即点击 `g_counter` 的“查看证据”。页面进入变量列表但右侧一直要求选择对象。可重复的浏览器用例只延后同一真实示例的 HTTP 响应，复现了同一现象。总览先切页，再借用提交操作的互斥入口加载详情，已有请求占用入口时点选被丢弃。`studio/src/App.vue` 改用已有的只读详情加载路径，继续按批次与对象身份校验返回值；重新构建交付的静态资源。修复后检查刷新前、刷新后两个时点，均选中 `g_counter`，最终显示 `main.c:3` 及实际中断访问，归档数据库摘要未变。[R10 复现](<H:/ecra-accept-20261128/evidence/R10B-evidence-while-reading/receipt.json>) · [源码复测](<H:/ecra-accept-20261128/evidence/R11A-evidence-while-reading/receipt.json>)
+
+### I27 保存配置重复探测本机工具
+
+真实浏览器先检查再保存。跟踪实际 Git 探测函数，修复前相同配置执行两次。保存事务重新调用包含工具诊断的完整检查，且丢弃该诊断结果。`ecra/studio/server.py` 让检查和保存共享配置解析、固件路径和数据归属验证，显式检查保留工具诊断，保存继续核对旧版本、同步文件并原子替换。检查和保存现在合计一次 Git 探测，能够重开，YAML 注释和未知字段原样保留。用户的操作步骤相同。[修复前](<H:/ecra-accept-20261128/evidence/r10-redundant-probe-before.xml>) · [修复后](<H:/ecra-accept-20261128/evidence/r11-profile-check.xml>)
+
+|原限制|用户遇到的阻碍|保护目标|调整|现在的操作|实测|
+|---|---|---|---|---|---|
+|刷新时所有读写共用忙状态|点选总览卡片后详情空白|保证对象属于当前批次|只读请求按批次和对象核对|直接点击“查看证据”|I26，修复前后同一教学对象|
+|配置检查和保存各启动一次环境探测|磁盘繁忙时保存等待无关子进程|配置真实且不串写|分别在需要时执行环境检查和保存校验|检查后直接保存，或单独保存有效配置|I27，真实 Git 调用计数及重启回读|
+
+### I28 仅缺摘要分类前缀触发额外模型调用
+
+R10 解压版用真实 OpenCode 复核 `events`。模型给出 `CONFIRMED` 并引用两处无保护自增。仅因中文摘要未加固定前缀，工具又发出 `SUMMARY_FIX`。第二次调用没有最终正文，队列保留技术失败。`ecra/review_summary.py` 和 `ecra/review.py` 现在只在原摘要唯一问题是缺少前缀、添加后的长度、语义一致性及其他原检查均通过时，从结构化状态添加显示标签。原句、分类、源码引用和其余分析逐字保留。归档记录原始回答摘要，重开时从原始 stdout 重新计算并验证，旧收据沿原规则读取。错误标签、相反结论、不完整文字及过长摘要仍走原有修复。原失败队列用只读重放核对，保持历史状态。[真实回答重放](<H:/ecra-accept-20261128/evidence/R12A-native-response-replay.json>) · [修复前复现](<H:/ecra-accept-20261128/evidence/r11-prefix-before.xml>) · [50 项摘要、证据及归档回归](<H:/ecra-accept-20261128/evidence/r12-summary-contract.xml>)
+
+### I29 Portable 自检误杀有进展的差异验收且遗留子进程
+
+在本机新解压 R10，实际运行迁移验收脚本。全量对照已完成、第二次扫描已启动，三次扫描合计达到 600 秒。外层 `subprocess.run(timeout=600)` 只终止顶层 Python，留下该测试的原生扫描进程。`scripts/validate_portable.py` 现在为每条命令在启动前建立独立进程组，保留标准输出、标准错误及真实退出码。组合验收按逐次扫描的真实日志字节和结果收据判断是否有进展，仍有停滞和总时限。`scripts/validate_portable_diff_target.py` 实时写出子进程输出。单步无进展仍会失败。使用活动时间超过停滞上限的真实多阶段进程，以及故意停止反馈的父子进程实测；后者的无关旁路进程正常完成。两个正式门槛仍须真实完成编译、提取和差异语义核对。[同机迁移演练失败收据](<H:/ecra-accept-20261128/evidence/r10-handoff-rehearsal.json>) · [真实进程专项](<H:/ecra-accept-20261128/evidence/r12-portable-process.xml>)
+
+|原限制|用户遇到的阻碍|保护目标|调整|现在的操作|实测|
+|---|---|---|---|---|---|
+|摘要必须由模型原样写出固定标签|正确的字段和源码证据因第二次模型无正文而未归档|摘要分类须与原始回答一致|对唯一缺失的展示前缀做本地、可重放的格式处理|正常复核即可，详情仍可看原始回答|I28，真实回答及历史队列保护|
+|三次全量与差异校验共用单次墙钟时限|机械盘有进展仍失败并留下扫描进程|发布测试不可无限挂起或误报通过|观察本次阶段进展，保留单次与组合时限，按本次进程树清理|使用同一正式命令并查逐步收据|I29，失败前日志、进程与专项回归|
+
+### I30 异常退出后，导出任务留下数据库临时文件
+
+在隔离批次的真实界面发起完整导出，进程在证据校验阶段退出。R12 冷启动正确显示中断，重新导出后，原临时目录里的四个文件合计 163,840 字节，仍全部存在。匿名临时目录的名称及写入者没有随任务保存。强制退出时，Python 清理上下文没有执行机会。[同批次异常重开、重试和人工事件](<H:/ecra-accept-20261128/evidence/R12A-reopen-interrupted-export-retry/receipt.json>)
+
+Studio 现在把任务编号、随机所有权标识和实际写入的文件身份关联。包括 SQLite 实际出现的附属文件。重开时持有该数据根的导出锁，逐个回收已登记且身份吻合的文件。陌生、已替换或无法证明归属的文件保留，原因和重试信息随任务显示。早期版本遗留的匿名目录保留供核对。无法提供稳定文件身份的文件系统可继续通过原有临时目录导出。清理失败不会覆盖已经发布的完整包或人工增量。
+
+修复涉及 `ecra/studio/export_scratch.py`、`export_jobs.py`、`ecra/report_package.py` 和 `ecra/review_archive.py`。在相同扫描批次的真实界面中精确终止新的服务，再次启动回收 164,093 字节已登记文件。重试 29.25 秒，下载包中静态库和所有人工事件与原档相符。另一独立任务、形似摘要的陌生文件、被替换文件和清理失败后再启动的独立断言另列。[真实界面和文件清单](<H:/ecra-accept-20261128/evidence/R13A-registered-scratch/receipt.json>) · [原生强退与隔离断言](<H:/ecra-accept-20261128/evidence/r13-final-archive-core.xml>)
+
+### I31 复核库升级与首次绑定分开提交
+
+原 `ReviewStore` 先开始事务，再调用 Python SQLite 的 `executescript`。该调用会先提交已有事务，导致建表语句分别生效。注入无效 DDL 后可以看到部分表；用错误的批次身份打开旧库也可能先更新其结构。机械盘实际导出的性能记录里，三次建表脚本累计 30.247 秒。[修复前失败](<H:/ecra-accept-20261128/evidence/r12-schema-atomic-before.xml>) · [函数耗时](<H:/ecra-accept-20261128/evidence/r12-native-export-functions.txt>)
+
+`ecra/human_reviews.py` 将 `BEGIN IMMEDIATE` 放入初始化脚本，保持建表、兼容升级和首次绑定在同一事务内完成。身份不匹配或初始化失败会回滚；并发创建只允许一个真实绑定。保留 `synchronous=FULL`、外键、不可改写触发器及人工事件历史。在同一磁盘、同一已关闭批次的两次采样中，完整导出分别为 38.47 秒和 15.11 秒；机器同时有其他测试，数字仅用于复核本次观测。两份输出分别成功导入独立的同级数据根，逐事件核对。[初始化与竞争测试](<H:/ecra-accept-20261128/evidence/r13-five-contracts.xml>) · [原版导出回读](<H:/ecra-accept-20261128/evidence/r12-profile-independent-import.json>) · [修复版导出回读](<H:/ecra-accept-20261128/evidence/r13-profile-independent-import.json>)
+
+### I32 慢盘上重复持久化心跳，证据校验缺少可量化进度
+
+R12 的同一真实导出在证据校验阶段长时间显示未知剩余量。重启后重试用时 415.83 秒。每次心跳都可能写入 SQLite，限流时间记在写盘前；当提交本身超过间隔时下一次心跳随即触发另一次写盘。调用链还已知待核对的索引条目和源文件数量，但未向界面转发。
+
+`ecra/studio/job_progress.py` 在每次完成读写后重新计算间隔，半秒检查取消，有实际变化时持久化，阶段无变化时最多每五秒保存耗时。导入与导出共用这一逻辑。索引成员和源文件只有核对成功才递增，在开始下一段复核事件检查时重置。技术错误继续上报。八个针对性测试覆盖损坏的第二个证据对象、事务回滚、并发、迟到的异物、慢盘回调与重开。完整界面再次打开相同批次并下载已核验结果。[同一失败批次的真实重试](<H:/ecra-accept-20261128/evidence/R12A-reopen-interrupted-export-retry/receipt.json>) · [证据与进度断言](<H:/ecra-accept-20261128/evidence/r13-extra-contracts.xml>) · [真实修复后进度](<H:/ecra-accept-20261128/evidence/R13A-registered-scratch/receipt.json>)
+
+|原限制或障碍|受影响的使用场景|保护目标|整改方式|用户现在怎样操作|实测证据|
+|---|---|---|---|---|---|
+|异常导出的匿名暂存没有可恢复归属|关闭、重开、继续交付|只回收本任务实际写过的文件|新增按任务和实际文件身份登记的恢复机制|重新打开后直接导出，另有重试清理提示|I30 的真实界面及压力测试|
+|核对绑定之前库结构已经发生变化|旧版人工意见迁移、首次并发打开|原记录与正确扫描一一对应|在同一事务内升级和绑定|用原工程直接打开历史，错误身份会保全原件|I31 的旧库、并发及独立回读|
+|稳定阶段仍大量写入心跳，已知数量未显示|慢盘导入、导出、取消|可观察真实进展并及时停止|分开检查取消与保存进度，统计完成的真实条目|通过进度面板查看阶段、计数、耗时及取消操作|I32 的原生 IO 与真实下载|
+
+## 仍需保留的输入、归档与清理边界
 
 - 日常受控写入须属于当前工具的数据根。真实软链接、Junction、数据库归属错误或与固件重叠可能导致写入原项目或清理另一任务，仍按对象检查。用户明确选择的导出或 ZIP 单独处理。
 - 仅在全部 TU 入账、输入闭包和所有权可证时复用检查点。源代码、编译参数、生成器和动态时钟语义变化需要重新取证。真正不同的同名 static 仍保留独立身份。
