@@ -409,16 +409,58 @@ def _unregistered_destination(repository, tree):
                for field in listing.split(b'\0') if field.startswith(b'worktree '))
 
 
-def _add_detached(repository, tree, sha, hooks=None):
-    def checkout(repo, path):
-        arguments = ('worktree', 'add', '--detach', str(path), sha)
+def _checkout_stage(workspace_root, repository, tree, sha):
+    identity = dict(repository=canonical(repository), tree=canonical(tree), sha=sha)
+    key = _hash(json.dumps(identity, sort_keys=True).encode())[:16]
+    return no_links(Path(workspace_root)/('w-'+key)), identity
+
+
+def _release_checkout_stage(holder, identity):
+    if not holder.exists():
+        return
+    marker = no_links(holder/'owner.json')
+    if (marker.is_file() and json.loads(marker.read_text('utf-8')) == identity
+            and set(holder.iterdir()) == {marker}):
+        marker.unlink()
+        holder.rmdir()
+
+
+def _checkout_via_stage(repository, tree, sha, holder, identity, operation):
+    # Git builds its internal admin ID from the first checkout's basename. A
+    # short ID survives a native move to the full, checkpointed destination.
+    marker = no_links(holder/'owner.json')
+    stage = no_links(holder/'w')
+    if not holder.exists():
+        holder.mkdir()
+        _state(marker, identity)
+    if not marker.is_file() or json.loads(marker.read_text('utf-8')) != identity:
+        raise _layout_error(holder, '建立短路径工作树', ['暂存目录归属无法确认，保留文件；请核对该目录后重试'])
+    if _unregistered_destination(repository, stage):
+        operation(repository, 'worktree', 'add', '--detach', str(stage), sha)
+    admin = _owned(repository, stage, sha)
+    if (no_links(admin/'HEAD').read_text('ascii').strip() != sha
+            or _git(stage, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored')):
+        raise _layout_error(stage, '恢复固定提交检出', ['暂存工作树包含改动或已经切换分支，保留文件；请核对后重试'])
+    if not _unregistered_destination(repository, tree):
+        raise _layout_error(tree, '移动固定提交工作树', ['目标已存在或已登记，保留目标和本次暂存工作树'])
+    operation(repository, 'worktree', 'move', str(stage), str(tree))
+    if _owned(repository, tree, sha) != admin:
+        raise _layout_error(tree, '验证移动后的工作树', ['Git 登记与暂存工作树不一致'])
+    _release_checkout_stage(holder, identity)
+
+
+def _add_detached(repository, tree, sha, workspace_root, hooks=None):
+    def operation(repo, *arguments):
         if hooks is None:
             _git(repo, *arguments)
         else:
             _checkout_git(repo, hooks, *arguments)
 
+    holder, identity = _checkout_stage(workspace_root, repository, tree, sha)
+    if holder.exists():
+        return _checkout_via_stage(repository, tree, sha, holder, identity, operation)
     try:
-        checkout(repository, tree)
+        operation(repository, 'worktree', 'add', '--detach', str(tree), sha)
     except ValueError as exc:
         if os.name != 'nt' or "'$GIT_DIR' too big" not in str(exc) or not _unregistered_destination(repository, tree):
             raise
@@ -427,7 +469,13 @@ def _add_detached(repository, tree, sha, hooks=None):
         short_repository = build_path(repository, prefer_junction=True, persistent=True)
         short_tree = Path(build_path(tree.parent, prefer_junction=True, persistent=True))/tree.name
         _progress(f'Git 报告内部路径过长，使用已核实的目录别名建立同一工作树 {tree}')
-        checkout(short_repository, short_tree)
+        try:
+            operation(short_repository, 'worktree', 'add', '--detach', str(short_tree), sha)
+        except ValueError as failure:
+            if "'$GIT_DIR' too big" not in str(failure) or not _unregistered_destination(repository, tree):
+                raise
+            _progress(f'Git 长路径检出使用短登记名，完成后移至 {tree}')
+            _checkout_via_stage(repository, tree, sha, holder, identity, operation)
 
 
 def _prepare_frozen_tree(tree, sha, workspace, frozen):
@@ -467,13 +515,14 @@ def _prepare_frozen_tree(tree, sha, workspace, frozen):
         tree.parent.mkdir(parents=True, exist_ok=True)
         hooks = _empty_hooks(repository.parents[1]/'empty-hooks')
         _progress(f'建立独立工作树 {tree}，固定提交 {sha}')
-        _add_detached(repository, tree, sha, hooks)
+        _add_detached(repository, tree, sha, workspace.workspace_root, hooks)
     _owned(repository, tree, sha)
     from .git_diff import _relative_worktree_gitdir
     _relative_worktree_gitdir(repository, tree, sha)
     check_frozen(frozen, workspace, verify_objects=False)
     check_external(tree, frozen)
     if publish:
+        _release_checkout_stage(*_checkout_stage(workspace.workspace_root, repository, tree, sha))
         _state(marker, dict(identity, status='READY'), replace=True)
     return dict(repository=str(repository), sha=sha)
 
@@ -564,7 +613,7 @@ def prepare(source, tree, sha, workspace, *, allow_legacy_project=False):
         raise ValueError('复制期间原 Git 引用/配置改变；保留现场，请重新扫描')
     if not saved:
         tree.parent.mkdir(parents=True, exist_ok=True)
-        _add_detached(repository, tree, sha)
+        _add_detached(repository, tree, sha, workspace.workspace_root)
     _owned(repository, tree, sha)
     from .git_diff import _relative_worktree_gitdir
     _relative_worktree_gitdir(repository, tree, sha)

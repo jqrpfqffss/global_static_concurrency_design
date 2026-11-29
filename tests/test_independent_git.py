@@ -95,6 +95,45 @@ class IndependentGitTests(unittest.TestCase):
         self.assertEqual(copied.read_bytes(),old)
         self.assertEqual(self.git(self.tree,'show','HEAD:a.c'),'int g; void main(void){g++;}')
 
+    def test_short_registration_resumes_only_a_clean_owned_stage(self):
+        original = self.files(self.repo)
+        frozen = snapshots.freeze(self.repo, self.ws)
+        repository = snapshots.check_frozen(frozen, self.ws)
+        self.tree.parent.mkdir(parents=True)
+        holder, identity = snapshots._checkout_stage(self.ws.workspace_root, repository, self.tree, self.head)
+
+        def interrupted(repo, *args):
+            if args[:2] == ('worktree', 'move'):
+                raise OSError('paused before move')
+            return snapshots._git(repo, *args)
+
+        def run(operation=snapshots._git):
+            snapshots._checkout_via_stage(repository, self.tree, self.head, holder, identity, operation)
+
+        with self.assertRaisesRegex(OSError, 'paused before move'):
+            run(interrupted)
+        stage = holder/'w'
+        registered = self.git(repository, 'worktree', 'list', '--porcelain')
+        (stage/'local.txt').write_bytes(b'keep dirty stage')
+        with self.assertRaisesRegex(ValueError, '暂存工作树包含改动'):
+            run()
+        self.assertEqual((stage/'local.txt').read_bytes(), b'keep dirty stage')
+        (stage/'local.txt').unlink()
+        self.tree.mkdir()
+        (self.tree/'user.txt').write_bytes(b'keep destination')
+        with self.assertRaisesRegex(ValueError, '目标已存在'):
+            run()
+        self.assertEqual((self.tree/'user.txt').read_bytes(), b'keep destination')
+        self.assertEqual(self.git(repository, 'worktree', 'list', '--porcelain'), registered)
+        (self.tree/'user.txt').unlink()
+        self.tree.rmdir()
+        run()
+        self.assertFalse(holder.exists())
+        self.assertEqual(self.git(self.tree, 'rev-parse', 'HEAD'), self.head)
+        self.assertEqual((self.tree/'a.c').read_bytes(), b'int g; void main(void){g++;}\n')
+        self.assertEqual(self.git(self.tree, 'status', '--porcelain'), '')
+        self.assertEqual(self.files(self.repo), original)
+
     def test_reuse_and_source_ref_refresh_keep_fixed_files_and_audit_previous_refs(self):
         first=snapshots.prepare(self.repo,self.tree,self.head,self.ws)
         before=self.files(self.repo);source=(self.tree/'a.c').read_bytes()

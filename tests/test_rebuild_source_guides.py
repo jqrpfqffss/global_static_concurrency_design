@@ -17,3 +17,9 @@ class RebuildSourceGuidesTest(unittest.TestCase):
                 self.assertTrue((repo / path).is_file())
                 self.assertTrue(included(path))
         self.assertFalse(included('docs/fixes/site-capture.zip'))
+
+    def test_independent_windows_entry_is_in_the_source_kit(self):
+        entry = 'docs/acceptance-20261128/verify_windows_delivery.ps1'
+        self.assertTrue((Path(__file__).resolve().parents[1] / entry).is_file())
+        self.assertTrue(included(entry))
+        self.assertFalse(included('docs/acceptance-20261128/matrix.csv'))

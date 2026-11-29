@@ -17,7 +17,8 @@ def included(name):
     if parts[0] in {'config','ecra','examples','scripts','studio','tests'}:
         return True
     if parts[0]=='docs':
-        return (len(parts)==2 and name.endswith(('.md','.txt')) or
+        return (name=='docs/acceptance-20261128/verify_windows_delivery.ps1' or
+                len(parts)==2 and name.endswith(('.md','.txt')) or
                 len(parts)==3 and parts[1]=='fixes' and name.endswith('.md') or
                 parts[1]=='assets' or parts[1]=='rearchitecture' and name.endswith(('.md','.txt')) and
                 (len(parts)==3 or len(parts)==4 and parts[2]=='ui'))
