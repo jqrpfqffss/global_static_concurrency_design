@@ -39,3 +39,30 @@ def workspace_scratch(tmp_path_factory, monkeypatch):
     monkeypatch.setenv('XDG_DATA_HOME', str(scratch/'opencode-data-input'))
     monkeypatch.delenv('OPENCODE_DB', raising=False)
     monkeypatch.setenv('PYTHONDONTWRITEBYTECODE', '1')
+    if os.name != 'nt':
+        yield
+        return
+    from ecra.portable import default_alias_root
+    from ecra import windows_build_alias
+    area = default_alias_root().resolve()
+    with windows_build_alias._lock:
+        previous = set(windows_build_alias._leases)
+    yield
+    # Some tests create and remove their own ECRA_PATH_ALIAS_ROOT in one
+    # interpreter. Drop only handles this test acquired for those removed roots.
+    import ctypes
+    from ctypes import wintypes
+    close_handle = ctypes.WinDLL('kernel32', use_last_error=True).CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    close_handle.restype = wintypes.BOOL
+    with windows_build_alias._lock:
+        for parent in windows_build_alias._leases.keys() - previous:
+            if area not in parent.parents:
+                continue
+            try:
+                parent.stat()
+            except FileNotFoundError:
+                _, handle = windows_build_alias._leases[parent]
+                if not close_handle(handle):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                del windows_build_alias._leases[parent]

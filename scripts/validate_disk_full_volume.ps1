@@ -66,9 +66,14 @@ try {
     $taskState.initial_disk = $taskDisk | Select-Object Number,Path,UniqueId,Size,BusType,PartitionStyle,IsBoot,IsSystem
     Save-TaskState
     $taskInitialized = Initialize-Disk -InputObject $taskDisk -PartitionStyle MBR -PassThru -Confirm:$false
-    $taskPartition = New-Partition -InputObject $taskInitialized -UseMaximumSize -AssignDriveLetter
+    # Mapped drives and SUBST paths also occupy letters. The automatic allocator
+    # skips A and B even on machines without floppy drives.
+    $taskOccupied = @($taskLetters) + @([IO.Directory]::GetLogicalDrives() | ForEach-Object { $_.Substring(0,1) })
+    $taskChoices = @((68..90) + @(66,65) | ForEach-Object { [string][char]$_ } | Where-Object { $_ -notin $taskOccupied })
+    if (-not $taskChoices.Count) { throw 'No unused local drive letter for this isolated kernel disk-full test volume.' }
+    $taskPartition = New-Partition -InputObject $taskInitialized -UseMaximumSize -DriveLetter ([char]$taskChoices[0])
     $taskRecheck = Get-DiskImage -ImagePath $taskImage | Get-Disk
-    if ($taskRecheck.Number -ne $taskDisk.Number -or $taskRecheck.IsBoot -or $taskRecheck.IsSystem -or $taskRecheck.UniqueId -ne $taskInitialized.UniqueId -or $taskPartition.DiskNumber -ne $taskRecheck.Number -or @(Get-Partition -DiskNumber $taskRecheck.Number).Count -ne 1 -or -not $taskPartition.DriveLetter -or [string]$taskPartition.DriveLetter -in $taskLetters) { throw 'Rechecked image/partition/unused drive identity mismatch; never format' }
+    if ($taskRecheck.Number -ne $taskDisk.Number -or $taskRecheck.IsBoot -or $taskRecheck.IsSystem -or $taskRecheck.UniqueId -ne $taskInitialized.UniqueId -or $taskPartition.DiskNumber -ne $taskRecheck.Number -or @(Get-Partition -DiskNumber $taskRecheck.Number).Count -ne 1 -or -not $taskPartition.DriveLetter -or [string]$taskPartition.DriveLetter -in $taskOccupied) { throw 'Rechecked image/partition/unused drive identity mismatch; never format' }
     $taskState.partition = $taskPartition | Select-Object DiskNumber,PartitionNumber,DiskId,DriveLetter,Size,AccessPaths
     $taskState.status = 'VERIFIED_NEW_IMAGE_BEFORE_FORMAT'
     Save-TaskState

@@ -28,7 +28,7 @@ def redact(text):
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__)
+    parser=argparse.ArgumentParser(description=__doc__, fromfile_prefix_chars='@')
     for key in ('evidence','source','formal-qa','release','output'):
         parser.add_argument('--'+key,type=Path,required=True)
     parser.add_argument('--packaging-receipt',type=Path,required=True,help='Executed release receipt for this exact installation')
@@ -177,8 +177,11 @@ def main():
         collect(p,'checks/'+p.name)
     for name in ('test_portable_build.py', 'test_runtime_storage.py', 'test_opencode_protocol.py', 'test_studio_review_materials.py'):
         collect(src/'tests'/name,'checks/tests/'+name)
+    collect(src/'tests/conftest.py','checks/tests/conftest.py')
     collect(Path(__file__),'checks/assemble_evidence_kit.py')
     for p in sorted((src/'scripts').glob('validate_*.py')):collect(p,'checks/scripts/'+p.name)
+    for p in (src/'scripts/validate_disk_full_volume.ps1', src/'scripts/validate_publication_volume.ps1', docs/'test_verify_target_suite.py'):
+        if p.is_file():collect(p, 'checks/'+('scripts/' if p.parent.name=='scripts' else '')+p.name)
     collect(src/'tests/test_portable_build.py','checks/tests/test_portable_build.py')
     head=subprocess.check_output(['git','-C',str(src),'rev-parse','HEAD'],text=True).strip()
     put('版本.json',json.dumps(dict(product=packaged['head'],qa_commit_at_collection=head,final_zip_sha256=packaged['sha256'],release_files=documented,unresolved_references=sorted(unresolved)),ensure_ascii=False,indent=2).encode('utf8'))

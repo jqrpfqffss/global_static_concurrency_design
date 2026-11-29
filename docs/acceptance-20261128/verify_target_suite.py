@@ -9,6 +9,18 @@ def junit_identity(node):
     return '.'.join([module, *classes]) + '::' + test + bracket + parameters
 
 
+def pytest_pass_counts(log):
+    for line in reversed(log.splitlines()):
+        match = re.fullmatch(
+            r'(\d+) passed((?:, \d+ (?:subtests? passed|warnings?))*) in [^\r\n]+',
+            line.strip().strip('=').strip(),
+        )
+        if match:
+            subtests = re.search(r', (\d+) subtests? passed', match.group(2))
+            return int(match.group(1)), int(subtests.group(1)) if subtests else 0
+    raise ValueError('No completed pytest pass summary was found; inspect its exit code, JUnit and original log')
+
+
 def main():
     arg=argparse.ArgumentParser(description='Check the identities of all requested pytest nodes and count reported subtests separately.')
     for name in ('execution','xml','log','evidence'):
@@ -27,9 +39,8 @@ def main():
     suites=list(root.iter('testsuite'))
     counts={k:sum(int(s.attrib.get(k,0)) for s in suites) for k in ('tests','errors','failures','skipped')}
     log=args.log.read_text('utf8',errors='replace')
-    match=re.search(r'(\d+) passed(?:, (\d+) subtests? passed)? in',log)
-    assert match and int(match.group(1))==len(nodes)
-    subs=int(match.group(2) or 0)
+    passed,subs=pytest_pass_counts(log)
+    assert passed==len(nodes)
     assert counts=={'tests':len(nodes)+subs,'errors':0,'failures':0,'skipped':0} and d['exit']==0
     result=dict(passed=True,root=d['root'],source=d['exact_source'],requested_nodes=sorted(expected),
                 tests=len(nodes),subtests=subs,seconds=d['seconds'],actual_pytest_exit=d['exit'],junit_counts=counts,

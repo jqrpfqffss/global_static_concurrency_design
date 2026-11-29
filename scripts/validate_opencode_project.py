@@ -33,6 +33,8 @@ def main():
     parser.add_argument('--rerun-all', action='store_true', help='Exercise cancel and confirm for a complete rerun in an isolated scan')
     parser.add_argument('--expect-technical-failure', action='store_true',
                         help='Verify a deliberately unreachable test model produced a technical failure')
+    parser.add_argument('--expect-prior-answer', action='store_true',
+                        help='Read a previously signed answer from the failed history panel after restarting Studio')
     args = parser.parse_args()
     if args.workers is not None and args.workers < 1:
         parser.error('--workers must be positive')
@@ -61,6 +63,10 @@ def main():
     print(f'本次复核验收记录将保存至 {evidence}', flush=True)
     cfg = yaml.safe_load(args.config.read_text('utf-8-sig'))
     rows = runtime(out)['reviews']
+    prior_answers = {row['finding_id']: row['answer'] for row in rows
+                     if row['state'] == 'DONE' and row.get('answer')}
+    if args.expect_prior_answer and not (args.rerun_all and args.expect_technical_failure and prior_answers):
+        parser.error('Historical answer verification needs a signed closed result and an explicit failed full rerun')
     eligible = 'TECH_FAILED' if args.failed_only else 'PENDING'
     eligible_ids = [r['finding_id'] for r in rows if args.rerun_all or r['state'] == eligible]
     if args.finding_id and (len(set(args.finding_id)) != len(args.finding_id) or not set(args.finding_id) <= set(eligible_ids)):
@@ -184,7 +190,8 @@ def main():
             if not checked.value.ok or not result['preflight'].get('ready'):
                 raise RuntimeError(str(result['preflight'].get('error') or checked.value.status))
             expect(page.locator('.ai-controls')).to_contain_text(str(args.exe.resolve()))
-            result['checked_controls']=['F09-ReviewCenter-003']
+            assert page.get_by_label('OpenCode复核配置',exact=True).input_value()==profile['id']
+            result['checked_controls']=['F09-ReviewCenter-001','F09-ReviewCenter-002','F09-ReviewCenter-003']
             label={'review-failed':'仅重试技术失败','review-resume':'继续复核剩余项','review':'重新复核全部'}[mode]
             button = page.get_by_role('button',name=label,exact=True)
             expect(button).to_be_enabled(timeout=30000)
@@ -208,9 +215,11 @@ def main():
             task = response.json()
             if not response.ok or 'id' not in task:
                 raise ValueError(str(task))
+            assert task['mode']==mode, (mode, task['mode'])
             if args.rerun_all:
-                assert task['mode']=='review'
                 result['checked_controls'].append('F09-ReviewCenter-010')
+            else:
+                result['checked_controls'].append({'review-resume':'F09-ReviewCenter-004','review-failed':'F09-ReviewCenter-006'}[mode])
             response_elapsed = time.monotonic()-started
             click_times[task['id']] = started
             detail = page.locator('.task-detail')
@@ -298,6 +307,9 @@ def main():
                 assert 'text' in artifact
         result['static_after'] = sha(out/'scan.db')
         assert result['static_before']==result['static_after']
+        if args.expect_prior_answer:
+            stop_server()
+            start_server()
         from playwright.sync_api import sync_playwright
         with sync_playwright() as browser_runtime:
             browser = browser_runtime.chromium.launch(channel='chrome', headless=True)
@@ -308,6 +320,34 @@ def main():
             archive.get_by_role('button',name='打开结果',exact=True).click()
             page.get_by_role('link',name='OpenCode 复核',exact=True).click()
             page.get_by_text('复核配置与执行说明',exact=True).click()
+            if args.expect_prior_answer:
+                from playwright.sync_api import expect
+                for finding_id, signed_answer in prior_answers.items():
+                    page.get_by_label('查找复核变量或文件').fill(finding_id)
+                    from urllib.parse import parse_qs, urlsplit
+                    with page.expect_response(lambda resp: resp.url.startswith(base+'/api/scans/'+args.scan+'/ai?')
+                                              and parse_qs(urlsplit(resp.url).query).get('search') == [finding_id],
+                                              timeout=30000) as fetched:
+                        page.get_by_role('button',name='搜索复核结果',exact=True).click()
+                    assert fetched.value.ok
+                    visible_rows = fetched.value.json()['items']
+                    assert [item['finding_id'] for item in visible_rows] == [finding_id]
+                    match = page.locator('.ai-table tbody tr').get_by_role('button',name=visible_rows[0].get('name') or finding_id,exact=True)
+                    expect(match).to_have_count(1,timeout=30000)
+                    match.click()
+                    panel = page.locator('.inspector-detail')
+                    expect(panel).to_contain_text('本项尚无当前有效的复核结论，不能判定安全。')
+                    heading = panel.get_by_text('历史答复（不作为当前结论）',exact=True)
+                    heading.click()
+                    body = heading.locator('..').locator('pre')
+                    expect(body).to_be_visible()
+                    assert json.loads(body.inner_text()) == signed_answer
+                    page.screenshot(path=str(evidence/('historical-answer-'+finding_id+'.png')))
+                    heading.click()
+                    expect(body).to_be_hidden()
+                    panel.get_by_role('button',name='关闭详情',exact=True).click()
+                result['historical_answers_reopened'] = sorted(prior_answers)
+                result['checked_controls'].append('F09-ReviewCenter-020')
             page.screenshot(path=str(evidence/'studio-archive.png'),full_page=True)
             (evidence/'studio-text.txt').write_text(page.locator('body').inner_text(),encoding='utf-8')
             browser.close()

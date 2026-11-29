@@ -93,6 +93,19 @@ def main():
         passed('escape_cancels_real_directory_navigation_without_changing_project')
         view=open_dialog('选择固件目录','选择固件目录');navigate(view,fixture)
         view.get_by_role('button',name='使用此目录',exact=True).click();expect(field('固件目录（绝对路径）')).to_have_value(str(fixture))
+        view=open_dialog('选择固件目录','选择固件目录')
+        navigate(view,outside)
+        recent=view.get_by_role('navigation',name='常用目录').get_by_role('button',name=str(fixture),exact=True)
+        with page.expect_response(lambda response: response.request.method=='POST' and
+                                  response.url.endswith('/api/profiles/directories') and
+                                  response.request.post_data_json.get('path')==str(fixture)) as chosen_recent:
+            recent.click()
+        assert chosen_recent.value.ok and Path(chosen_recent.value.json()['path']).resolve()==fixture
+        expect(view.get_by_label('要浏览的绝对目录')).to_have_value(str(fixture))
+        view.get_by_role('button',name='使用此目录',exact=True).click()
+        expect(field('固件目录（绝对路径）')).to_have_value(str(fixture))
+        receipt.setdefault('checked_controls',[]).append('F02-DirectoryBrowser-010')
+        passed('recent_choice_returns_to_selected_folder_and_confirms_the_exact_saved_path')
         button('下一步').click();field('真实构建方式').select_option('database');field('编译数据库路径').fill(str(local_db));button('下一步').click()
         field('变量定义纳入目录（每行一个，空表示全部）').fill('Keep, manual')
         field('排除变量清单目录（每行一个，仍参与调用恢复）').fill('Vendor First')

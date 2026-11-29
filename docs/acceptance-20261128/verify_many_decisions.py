@@ -96,6 +96,21 @@ def main():
     with sync_playwright() as pw:
         b=pw.chromium.launch(channel='chrome');page=b.new_page(viewport={'width':1366,'height':768})
         def button(n):return page.get_by_role('button',name=n,exact=True)
+        def find_symbol(name):
+            from urllib.parse import parse_qs, urlsplit
+            search.fill(name)
+            def requested(response):
+                target = urlsplit(response.url)
+                return (target.path.endswith('/symbols') and
+                        parse_qs(target.query).get('search') == [name])
+            with page.expect_response(requested, timeout=60000) as query:
+                button('搜索').click()
+            assert query.value.ok, query.value.status
+            payload = query.value.json()
+            assert [item['name'] for item in payload['items']] == [name], payload.get('total')
+            row = page.locator('.symbol').filter(has=page.get_by_text(name,exact=True))
+            expect(row).to_have_count(1, timeout=60000)
+            row.click()
         lo=len(prefix)
         for hi in [n for n in (350,700,1000) if n>lo]+[1000]:
             with studio(engine,data,folder) as (url,api):
@@ -107,14 +122,11 @@ def main():
                     results['restarts'].append(dict(after=lo,retained=len(history)));save()
                 search=page.get_by_label('查找变量、文件或规范身份',exact=True)
                 if lo and args.resume_from:
-                    search.fill(symbols[lo-1]);button('搜索').click()
-                    page.locator('.symbol').filter(has=page.get_by_text(symbols[lo-1],exact=True)).click()
+                    find_symbol(symbols[lo-1])
                     expect(page.locator('.detail-heading h2')).to_have_text(symbols[lo-1])
                     expect(page.locator('.conclusion')).to_contain_text('暂无法确认')
                 for i in range(lo,hi):
-                    name=symbols[i];search.fill(name);button('搜索').click()
-                    row=page.locator('.symbol').filter(has=page.get_by_text(name,exact=True))
-                    expect(row).to_have_count(1);row.click()
+                    name=symbols[i];find_symbol(name)
                     expect(page.locator('.detail-heading h2')).to_have_text(name)
                     comment=page.get_by_label('依据 / 修改或撤销理由',exact=True)
                     if not comment.is_visible():

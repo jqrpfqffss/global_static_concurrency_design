@@ -230,8 +230,11 @@ def run(args):
                 page.get_by_role('button', name=re.compile('填写人工确认|人工记录（无需确认）')).click()
                 page.get_by_label('确认者', exact=True).fill('ECRA 验收')
                 page.get_by_label('依据 / 修改或撤销理由', exact=True).fill('隔离验收中保留此对象，供人工复核访问位置与上下文。')
-                button('暂无法确认').click()
-                expect(page.locator('.activity')).to_have_count(0)
+                with page.expect_response(lambda response: response.request.method == 'POST'
+                                          and response.url.endswith('/human'), timeout=60000) as saved:
+                    button('暂无法确认').click()
+                assert saved.value.ok and saved.value.json().get('saved'), '人工事件尚未持久化'
+                expect(page.get_by_text('已保存，静态分类保持独立。', exact=True)).to_be_visible(timeout=60000)
                 with sqlite3.connect((db.parent/'reviews.db').as_uri()+'?mode=ro', uri=True) as conn:
                     events = conn.execute('SELECT event_id, payload FROM events').fetchall()
                 assert len(events) == 1 and 'ECRA 验收' in json.dumps(json.loads(events[0][1]), ensure_ascii=False)

@@ -140,8 +140,15 @@ def main():
                 expect(page.locator('details.advanced-evidence[open]')).to_contain_text('完整规范对象')
                 page.screenshot(path=dest/'relations.png')
                 done('详情前后相邻对象与顺序相符，复制的全名与剪贴板相符，返回列表、追溯调用及规范对象均在对应对象下读取。')
-                nav('人工确认');btn('继续上次位置').click();expect(h).to_be_visible()
+                nav('人工确认')
+                with page.expect_response(lambda response: response.request.method == 'GET'
+                                          and response.url.endswith('/position'), timeout=60000) as stored:
+                    btn('继续上次位置').click()
+                position=stored.value.json()
+                assert stored.value.ok and position.get('symbol_id'),position
+                expect(h).to_be_visible(timeout=60000)
                 r['resumed_object']=h.inner_text()
+                r['position_read_on_resume']=position
                 done('从人工确认页继续定位已记录的对象。')
             with studio(engine,data,dest) as (url,api):
                 open_archive(url);nav('变量与风险');btn('清空').click();matches('after-reopen',set(symbols))

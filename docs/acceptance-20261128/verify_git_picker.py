@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import uuid
+from urllib.parse import urlsplit
 
 import yaml
 from playwright.sync_api import expect, sync_playwright
@@ -84,10 +85,21 @@ def main():
             input_('选择当前分支或标签').select_option('refs/heads/fixture/062')
             button('读取并核对本地 Git 版本').click()
             expect(pick).to_contain_text('基准提交：'+base);expect(pick).to_contain_text('当前提交：'+head)
-            current_input.fill('missing-acceptance-ref');button('读取并核对本地 Git 版本').click()
+            def check_typed_ref(ref):
+                current_input.fill(ref)
+                def is_preview(response):
+                    return (response.request.method == 'POST' and
+                            urlsplit(response.url).path == '/api/profiles/git-versions' and
+                            response.request.post_data_json.get('current_ref') == ref)
+                with page.expect_response(is_preview, timeout=60000) as response:
+                    button('读取并核对本地 Git 版本').click()
+                return response.value
+            bad = check_typed_ref('missing-acceptance-ref')
+            assert 400 <= bad.status < 500, bad.status
+            proof['invalid_ref_status'] = bad.status
             expect(pick.get_by_role('alert')).to_contain_text(re.compile('提交|引用|Git'))
             expect(pick).not_to_contain_text('基准提交：'+base)
-            current_input.fill('refs/heads/fixture/062');button('读取并核对本地 Git 版本').click()
+            assert check_typed_ref('refs/heads/fixture/062').ok
             expect(pick).to_contain_text('当前提交：'+head)
             page.screenshot(path=evidence/'01-real-refs.png');note('工作区与 Diff 冲突可原地取消；手填失效引用会清除过期 SHA，原位修正后显示真实两端身份')
             button('下一步').click();page.locator('.advanced-yaml > summary').click()
