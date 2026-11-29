@@ -85,7 +85,7 @@ def direct_rmw_pair(pair, sites, variable):
     found = [sites.get((p.get('access_id'), p.get('context_id'))) for p in participants]
     if not all(found) or found[0]['context'] == found[1]['context'] or found[0]['access_id'] == found[1]['access_id']:
         return None
-    return dict(proof_version=2, name=variable['name'], definition=dict(file=variable['definition_file'],line=variable['definition_line']),
+    return dict(proof_version=3, name=variable['name'], definition=dict(file=variable['definition_file'],line=variable['definition_line']),
                 sites=found, relation=relation)
 
 
@@ -98,14 +98,20 @@ def validate_rmw_citations(answer, pair, root, lines):
     definition_site = ((root / definition['file']).resolve(), definition['line'])
     conflict_sites = {((root / a['file']).resolve(), a['line']) for a in pair['sites']}
     independent = False
+    cited_update = False
+    update_claim_on_delimiter = False
     for item, (source, number, text) in zip(answer['evidence'], lines):
         update = _UPDATE.fullmatch(text)
         operand = (update['before'] or update['after']) if update else None
         claim = item.get('claim','')
+        stripped = text.strip()
+        if stripped in ('', '{', '}', '};') and isinstance(claim, str) and named_update.search(claim):
+            update_claim_on_delimiter = True
         if (operand and operand != name and isinstance(claim,str) and named_update.search(claim)
                 and not re.search(r'\b' + re.escape(operand) + r'\b', claim)):
             raise RMWFactConflictError(f"{item['file']}:{number} 实际更新 {operand}，答复却在该行引用 {name} 的自增或自减。")
         if (source, number) in conflict_sites and operand == name:
+            cited_update = True
             continue
         if (source, number) == definition_site and re.fullmatch(r'[\w\s]+\b'+re.escape(name)+r'\s*;',text.strip()):
             continue
@@ -113,11 +119,16 @@ def validate_rmw_citations(answer, pair, root, lines):
         # counter's increment or a plain scalar declaration cannot demonstrate
         # mutual exclusion or an application contract permitting a lost update.
         # The older signed packet keeps its original citation contract on replay.
-        if pair.get('proof_version') == 2 and (update or any(pattern.fullmatch(text.strip()) for pattern in
+        if pair.get('proof_version') in (2, 3) and (update or any(pattern.fullmatch(stripped) for pattern in
                 (_FUNCTION_ENTRY, _SCALAR_DECLARATION, _INFINITE_LOOP))):
             continue
-        if text.strip() not in ('','{','}','};'):
+        if stripped not in ('','{','}','};'):
             independent = True
+    if (pair.get('proof_version') == 3 and answer['status'] in {'CONFIRMED', 'LIKELY'}
+            and update_claim_on_delimiter and not cited_update and not independent):
+        sites = '、'.join(f"{a['file']}:{a['line']} ({a['context']})" for a in pair['sites'])
+        raise RMWFactConflictError(f'引用的空行或花括号没有执行 {name} 的自增或自减。'
+            f'请核对归档中的实际更新 {sites} 和各自的上下文，再给出与源码相符的依据。')
     if not independent and answer['status'] in {'REVIEWED_SAFE','FALSE_POSITIVE'}:
         sites = '、'.join(f"{a['file']}:{a['line']} ({a['context']})" for a in pair['sites'])
         raise RMWFactConflictError(f'{sites} 是同一非原子变量 {name} 在可抢占上下文的两个读改写。'

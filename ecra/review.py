@@ -881,6 +881,9 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                            '普通整数的自增/自减必须先读旧值再写回。前台读到旧值后中断完成同一计数的更新，前台恢复时可能覆盖中断写入。'
                            '若判断安全，请引用能够排除该交错或证明允许丢失更新的实际依据。函数入口仅说明在哪里执行。'
                            '案例或同一变量的两处自增本身都不能证明它是单生产者。\n')
+                pair = packet['unprotected_rmw_pair']
+                prompt += '归档中可回读的更新位置：' + '、'.join(
+                    f"{site['file']}:{site['line']}（{site['context']}）" for site in pair['sites']) + '。\n'
             prompt += ('\n大型事实可能采用无损共享存储：JSON 根含 _ecra_shared_json=1 时，'
                 'reference_key 指定引用字段，pool 按子节点在前排列，value 是完整逻辑对象；'
                 '先还原池引用，再读取变量、访问和调用边。SQLite 的 ecra_shared_json_metadata/'

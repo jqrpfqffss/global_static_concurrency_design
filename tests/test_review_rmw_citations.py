@@ -95,6 +95,19 @@ int main(void)
         answer=self.reply(packet,'REVIEWED_SAFE',[(11,'前台临界区开始'),(14,'临界区结束')])
         self.assertEqual(parse_answer(json.dumps(answer),packet['finding_id'],self.root,packet=packet),answer)
 
+    def test_delimiters_cannot_substantiate_a_claim_of_two_literal_updates(self):
+        packet,*_=self.packet()
+        # A real response placed both updates on braces and cited a different variable's declaration.
+        wrong=self.reply(packet,'CONFIRMED',[(2,'events 为全局 volatile 变量'),
+            (7,'主循环执行 ++events 读改写'),(9,'中断执行 ++events 读改写')])
+        with self.assertRaises(RMWFactConflictError):
+            parse_answer(json.dumps(wrong),packet['finding_id'],self.root,packet=packet)
+        legacy=dict(packet,unprotected_rmw_pair=dict(packet['unprotected_rmw_pair'],proof_version=2))
+        self.assertEqual(parse_answer(json.dumps(wrong),packet['finding_id'],self.root,packet=legacy),wrong)
+        # A scope boundary can be supplementary evidence alongside a real access.
+        supported=self.reply(packet,'CONFIRMED',[(6,'中断执行 ++events'),(7,'++events 所在中断函数的结束位置')])
+        self.assertEqual(parse_answer(json.dumps(supported),packet['finding_id'],self.root,packet=packet),supported)
+
     def test_response_is_reread_once_and_accepted_only_with_the_new_evidence(self):
         packet,cfg,facts,report=self.packet()
         cfg['review'].update(enabled=True,workers=1,retries=0)
