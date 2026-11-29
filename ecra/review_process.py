@@ -23,11 +23,16 @@ class ReviewStop:
             raise KeyboardInterrupt('已停止 OpenCode 复核，已提交结果保留')
 
 
-@contextmanager
 def owned_process(argv, *, cwd, env, stdout, stderr, stdin=None, stop=None):
-    """Contain each OpenCode process and release its helpers before returning."""
+    """Resolve the configured OpenCode entry and contain its process tree."""
     from .opencode_command import launch_argv
     argv, env = launch_argv(argv, env)
+    return owned_child_process(argv, cwd=cwd, env=env, stdout=stdout, stderr=stderr, stdin=stdin, stop=stop)
+
+
+@contextmanager
+def owned_child_process(argv, *, cwd, env, stdout, stderr, stdin=None, stop=None):
+    """Run an already resolved command and release only its helpers on exit."""
     with ExitStack() as stack:
         if os.name == 'nt':
             from .studio.process_budget import ProcessBudget

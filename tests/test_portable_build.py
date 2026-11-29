@@ -16,6 +16,53 @@ from ecra.portable import audit_executable, check_cache, default_alias_root, rea
 from ecra.workspace import WorkspaceResolver
 
 
+class AcceptanceProcessTests(unittest.TestCase):
+    def setUp(self):
+        from scripts.validate_portable import Acceptance
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+        self.check = Acceptance.__new__(Acceptance)
+        self.check.work = self.work
+        self.check.env = dict(os.environ)
+        self.check.records = []
+        self.check.report = dict(commands=self.check.records)
+
+    def test_long_composite_can_advance_across_multiple_stages(self):
+        progress = self.work/'分批进度.log'
+        script = ('from pathlib import Path\nimport sys,time\n'
+                  'with Path(sys.argv[1]).open("wb") as stream:\n'
+                  '    for step in range(7):\n'
+                  '        stream.write(bytes([step])); stream.flush(); time.sleep(.4)\n'
+                  'print("all seven steps")')
+        output = self.check.command('composite', [sys.executable, '-c', script, progress],
+                                    progress_files=[progress], idle_seconds=2, total_seconds=15)
+        self.assertIn('all seven steps', output)
+        self.assertEqual(progress.read_bytes(), bytes(range(7)))
+        self.assertEqual(self.check.records[0]['exit_code'], 0)
+        self.assertGreater(self.check.records[0]['seconds'], 2)
+
+    def test_stall_stops_only_the_owned_grandchild_and_keeps_diagnostics(self):
+        marker, unrelated = self.work/'orphan', self.work/'unrelated'
+        script = ('from pathlib import Path\nimport sys,time\n'
+                  'time.sleep(4)\nPath(sys.argv[1]).write_text("completed")')
+        parent = ('import subprocess,sys,time\n'
+                  'subprocess.Popen([sys.executable, "-c", sys.argv[1], sys.argv[2]])\n'
+                  'print("child started", flush=True)\n'
+                  'print("diagnostic retained", file=sys.stderr, flush=True)\n'
+                  'time.sleep(30)')
+        with subprocess.Popen([sys.executable, '-c', script, unrelated]) as independent:
+            with self.assertRaisesRegex(TimeoutError, '最后进展'):
+                self.check.command('stalled', [sys.executable, '-c', parent, script, marker],
+                                   progress_files=[marker], idle_seconds=2, total_seconds=15)
+            independent.wait(timeout=15)
+        self.assertTrue(self.check.records[0]['timed_out'])
+        self.assertIn('child started', Path(self.check.records[0]['log']).read_text())
+        self.assertIn('diagnostic retained', Path(self.check.records[0]['stderr_log']).read_text())
+        self.assertEqual(unrelated.read_text(), 'completed')
+        self.assertFalse(marker.exists())
+
+
 class PortableCMakeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='ecra portable tests ')

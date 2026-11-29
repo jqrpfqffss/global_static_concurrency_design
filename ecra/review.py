@@ -23,7 +23,8 @@ from .review_sources import SourceCitationError
 from .review_language import (language_issues, validate_language, validate_correction,
                               correction_prompt, technical_identifiers)
 from .review_summary import (summary_settings, summary_prompt, summary_value, validate_summary,
-                             apply_summary_response, SummaryValidationError,
+                             apply_summary_response, SummaryValidationError, locally_labelled_summary,
+                             summary_with_status_label,
                              correction_prompt as summary_fix_prompt)
 from .review_integrity import (assert_review_archive, assert_review_integrity,
                                normalize_review_record, review_targets, set_review_state)
@@ -270,6 +271,12 @@ def _verify_receipt(root, folder, receipt, *, summary_config=None):
         answer = parse_answer(log.read_text(encoding='utf-8'), receipt['finding_id'], root, packet=packet,
                               require_quotes=execution.get('schema_version') == 2)
         before_summary = answer
+    if 'summary_label_source_digest' in receipt:
+        if summary_correction or digest(answer) != receipt['summary_label_source_digest']:
+            raise ValueError('摘要分类标签与原始回答不匹配')
+        answer = summary_with_status_label(answer)
+        if answer is None:
+            raise ValueError('该原始摘要不能自动添加分类标签')
     correction = receipt.get('language_correction')
     if correction:
         source = resolve_original(correction['source_stdout_file'], correction['source_stdout_sha256'])
@@ -928,7 +935,7 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                     if native and old.get('archived_files'):
                         result['archived_files'] = old['archived_files']
                     result['execution'] = dict(old['execution'])
-                    for key in ('language_correction', 'language_fix_count', 'summary_correction'):
+                    for key in ('language_correction', 'language_fix_count', 'summary_correction', 'summary_label_source_digest'):
                         if key in old:
                             result[key] = old[key]
             if old.get('answer'):
@@ -1069,12 +1076,18 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                 else:
                     check.update(state='PASSED' if summary_config['enabled'] else 'DISABLED')
                     return answer
+                labelled = locally_labelled_summary(answer, summary_config, variable_name)
+                if labelled is not None:
+                    result['summary_label_source_digest'] = digest(answer)
+                    check.update(state='PASSED', chars=len(labelled['summary']))
+                    return labelled
                 origin = dict(result['execution'])
                 source_answer = answer
-                if cached_analysis is not None and result.get('summary_correction'):
-                    previous_correction = result['summary_correction']
-                    origin = dict(stdout_file=previous_correction['source_stdout_file'],
-                                  stdout_sha256=previous_correction['source_stdout_sha256'])
+                if cached_analysis is not None and (result.get('summary_correction') or result.get('summary_label_source_digest')):
+                    if result.get('summary_correction'):
+                        previous_correction = result['summary_correction']
+                        origin = dict(stdout_file=previous_correction['source_stdout_file'],
+                                      stdout_sha256=previous_correction['source_stdout_sha256'])
                     from .review_archive import review_original
                     source = review_original(folder, old.get('archived_files', {}), origin['stdout_file'], origin['stdout_sha256'])
                     source_answer = parse_answer(source.read_text(encoding='utf-8'),
@@ -1136,6 +1149,7 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                         check['last_error'] = error
                     else:
                         result['execution'].update(state='DONE', validation_result='PASSED')
+                        result.pop('summary_label_source_digest', None)
                         result['summary_correction'] = dict(source_stdout_file=origin['stdout_file'],
                             source_stdout_sha256=origin['stdout_sha256'], source_answer_digest=digest(source_answer),
                             mode='SUMMARY_ONLY', response_format=response_format)

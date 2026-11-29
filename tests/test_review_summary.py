@@ -154,6 +154,40 @@ class SummaryWorkflowTests(unittest.TestCase):
             rows = review_all(self.root, self.out, self.cfg, self.facts, self.report, 'scan', lambda _: None, mode=mode)
         return rows[0], calls
 
+    def test_valid_unlabelled_sentence_uses_the_typed_status_without_a_model_rewrite(self):
+        valid = answer_for()
+        raw = dict(valid, summary=valid['summary'].split('：', 1)[1])
+        row, calls = self.run_values([raw])
+        self.assertEqual(row['state'], 'DONE', row.get('error'))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(row['answer'], valid)
+        self.assertEqual(row['summary_fix_count'], 0)
+        self.assertEqual(verify_receipt(self.root, self.out/'review', row), valid)
+        assert_review_archive(self.report, [row], self.out/'review')
+        changed = copy.deepcopy(row)
+        changed['answer']['summary'] += '其他理由。'
+        with self.assertRaises(ValueError):
+            verify_receipt(self.root, self.out/'review', changed)
+        reopened, cached_calls = self.run_values([])
+        self.assertTrue(reopened['cached'])
+        self.assertEqual(cached_calls, [])
+        shorter = '已确认并发风险：shared 的未保护写回会覆盖更新。'
+        self.cfg['review']['summary'] = dict(max_chars=len(shorter))
+        revised, rewrites = self.run_values([{'summary': shorter}])
+        self.assertEqual(len(rewrites), 1)
+        self.assertTrue(revised['analysis_cached'])
+        self.assertNotIn('summary_label_source_digest', revised)
+        self.assertEqual(verify_receipt(self.root, self.out/'review', revised), dict(raw, summary=shorter))
+
+    def test_existing_conflicting_status_label_still_requires_a_summary_repair(self):
+        valid = answer_for()
+        raw = dict(valid, summary=valid['summary'].replace('已确认并发风险', '证据不足，暂无法判断', 1))
+        row, calls = self.run_values([raw, {'summary': valid['summary']}])
+        self.assertEqual(row['state'], 'DONE', row.get('error'))
+        self.assertEqual([item['stage'] for item in row['attempts']], ['ANALYZE', 'SUMMARY_FIX'])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(verify_receipt(self.root, self.out/'review', row), valid)
+
     def test_missing_summary_is_repaired_and_archived_with_complete_audit(self):
         original = answer_for()
         original.pop('summary')

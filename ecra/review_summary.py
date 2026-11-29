@@ -13,6 +13,7 @@ STATUS_LABELS = {
     'FALSE_POSITIVE': '已确认静态误报',
     'NEED_MORE_CONTEXT': '证据不足，暂无法判断',
 }
+MISSING_STATUS_LABEL = 'summary 判定表达须以“{}：”开头，保持 status 风险级别'
 
 
 class SummaryValidationError(ValueError):
@@ -113,7 +114,7 @@ def summary_issues(answer, settings, variable_name=''):
     status = answer.get('status')
     label = STATUS_LABELS.get(status)
     if label and not body.startswith(label + '：'):
-        issues.append('summary 判定表达须以“' + label + '：”开头，保持 status 风险级别')
+        issues.append(MISSING_STATUS_LABEL.format(label))
     if variable_name and variable_name not in body:
         issues.append('summary 缺少当前变量名：' + variable_name)
     technical = body[len(label) + 1:] if label and body.startswith(label + '：') else body
@@ -140,6 +141,29 @@ def validate_summary(answer, settings, variable_name=''):
     issues = summary_issues(answer, settings, variable_name)
     if issues:
         raise SummaryValidationError('；'.join(issues))
+
+
+def summary_with_status_label(answer):
+    """Prepend the declared status without editing a word of the provider's sentence."""
+    label = STATUS_LABELS.get(answer.get('status'))
+    text = answer.get('summary')
+    if not label or not isinstance(text, str) or not text.strip():
+        return None
+    if any(existing in text for existing in STATUS_LABELS.values()):
+        return None
+    return dict(answer, summary=label + '：' + text)
+
+
+def locally_labelled_summary(answer, settings, variable_name):
+    candidate = summary_with_status_label(answer)
+    if candidate is None:
+        return None
+    label = STATUS_LABELS[answer['status']]
+    if summary_issues(answer, settings, variable_name) != [MISSING_STATUS_LABEL.format(label)]:
+        return None
+    if not summary_issues(candidate, settings, variable_name):
+        return candidate
+    return None
 
 
 def validate_summary_correction(original, corrected, settings, variable_name=''):

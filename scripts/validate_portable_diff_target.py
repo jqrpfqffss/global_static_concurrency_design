@@ -31,7 +31,7 @@ def main():
         parser.error('导入的 ECRA 与被验收工具根不一致')
     git, compiler = tool_path('git'), tool_path('arm-none-eabi-gcc')
     windows = Path(os.environ['SystemRoot'])
-    env = dict(os.environ, PATH=os.pathsep.join(map(str, (windows/'System32', windows))), PYTHONIOENCODING='utf-8', PYTHONHASHSEED='0',
+    env = dict(os.environ, PATH=os.pathsep.join(map(str, (windows/'System32', windows))), PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1', PYTHONHASHSEED='0',
                GIT_CONFIG_GLOBAL='NUL', GIT_TERMINAL_PROMPT='0')
     for key in ('CC', 'CXX', 'ASM', 'GCC_EXEC_PREFIX', 'COMPILER_PATH', 'LIBRARY_PATH', 'CPATH',
                 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH'):

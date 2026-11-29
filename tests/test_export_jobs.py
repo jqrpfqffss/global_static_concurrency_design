@@ -40,13 +40,23 @@ class ExportJobTests(unittest.TestCase):
         return response.json()
 
     def finish(self, ident):
-        deadline = time.monotonic()+15
-        while time.monotonic()<deadline:
-            job = self.client.get('/api/export-jobs/'+ident).json()
+        started = last_change = time.monotonic()
+        observed = None
+        while True:
+            response = self.client.get('/api/export-jobs/'+ident)
+            self.assertEqual(response.status_code, 200, response.text)
+            job = response.json()
+            self.assertEqual(job['id'], ident)
             if job['state'] not in {'RUNNING','CANCELLING'}:
                 return job
-            time.sleep(.03)
-        self.fail('export did not finish')
+            progress = tuple(job.get(key) for key in ('state', 'stage', 'message', 'completed', 'total'))
+            now = time.monotonic()
+            if progress != observed:
+                last_change, observed = now, progress
+            if now-last_change > 120 or now-started > 480:
+                self.client.post('/api/export-jobs/'+ident+'/cancel')
+                self.fail(f'export {ident} stalled or exceeded budget after {now-started:.1f}s: {progress}')
+            time.sleep(.2)
 
     def test_slow_export_returns_immediately_survives_new_view_and_roundtrips(self):
         entered, release = threading.Event(), threading.Event()

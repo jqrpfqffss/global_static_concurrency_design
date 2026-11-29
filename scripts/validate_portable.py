@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 
 
@@ -166,27 +167,59 @@ class Acceptance:
     def save(self):
         (self.work/'acceptance.json').write_text(json.dumps(self.report, ensure_ascii=False, indent=2), encoding='utf-8')
 
-    def command(self, label, args, allowed=(0,), cwd=None):
+    def command(self, label, args, allowed=(0,), cwd=None, *, progress_files=(), idle_seconds=600, total_seconds=600):
+        from ecra.opencode_command import WindowsCommand
+        from ecra.review_process import owned_child_process
         args = list(map(str, args))
         # cmd.exe parses /c itself, rather than the Microsoft C argv rules.
         # Passing the last argument through list2cmdline would insert literal
         # backslash-quotes and fail on both ASCII and Unicode space paths.
-        invocation = (subprocess.list2cmdline(args[:-1]) + ' ' + args[-1]
-                      if Path(args[0]).name.lower() == 'cmd.exe' and args[-2].lower() == '/c' else args)
-        proc = subprocess.run(invocation, cwd=cwd or self.work, env=self.env, capture_output=True,
-                              encoding='utf-8', errors='replace', timeout=600)
-        record = dict(label=label, command=args, cwd=str(cwd or self.work), exit_code=proc.returncode)
-        if isinstance(invocation,str):
-            record['windows_command_line'] = invocation
+        invocation = args
+        record = dict(label=label, command=args, cwd=str(cwd or self.work), exit_code=None)
+        if len(args) >= 3 and Path(args[0]).name.lower() == 'cmd.exe' and args[-2].lower() == '/c':
+            invocation = WindowsCommand(args)
+            invocation.windows_command_line = subprocess.list2cmdline(args[:-1]) + ' ' + args[-1]
+            record['windows_command_line'] = invocation.windows_command_line
         log = self.work/(f'{len(self.records):02d}-' + re.sub(r'[^a-zA-Z0-9_-]', '_', label) + '.log')
-        log.write_text(proc.stdout + '\nSTDERR:\n' + proc.stderr, encoding='utf-8')
-        record['log'] = str(log)
+        errors = log.with_suffix('.stderr.log')
+        record.update(log=str(log), stderr_log=str(errors))
         self.records.append(record)
         self.save()
+        started = last_progress = time.monotonic()
+        previous = None
+        try:
+            with log.open('wb') as out, errors.open('wb') as err, owned_child_process(
+                    invocation, cwd=cwd or self.work, env=self.env, stdout=out, stderr=err) as proc:
+                while proc.poll() is None:
+                    now = time.monotonic()
+                    if progress_files:
+                        observed = {p.name: p.stat().st_size for p in progress_files if p.is_file()}
+                        if observed != previous:
+                            last_progress, previous = now, observed
+                            record['progress_bytes'] = observed
+                            record['last_progress_seconds'] = round(now-started, 2)
+                            self.save()
+                    remaining = min(started + total_seconds, last_progress + idle_seconds) - now
+                    if remaining <= 0:
+                        record['timed_out'] = True
+                        raise TimeoutError(f'{label} 超时，已用 {now-started:.1f} 秒，最后进展 {now-last_progress:.1f} 秒前。查看 {log} 和 {errors}。')
+                    try:
+                        proc.wait(timeout=min(remaining, 2) if progress_files else remaining)
+                    except subprocess.TimeoutExpired:
+                        continue
+                record['exit_code'] = proc.returncode
+        finally:
+            record['seconds'] = round(time.monotonic()-started, 2)
+            self.save()
+        stdout = log.read_text(encoding='utf-8', errors='replace')
+        stderr = errors.read_text(encoding='utf-8', errors='replace')
+        with log.open('ab') as combined:
+            combined.write(b'\nSTDERR:\n')
+            combined.write(errors.read_bytes())
         print(f'{label}: exit {proc.returncode}', flush=True)
         if proc.returncode not in allowed:
-            raise ValueError(f'{label} failed: exit {proc.returncode}; {log}\n{proc.stdout[-4000:]}\n{proc.stderr[-4000:]}')
-        return proc.stdout + proc.stderr
+            raise ValueError(f'{label} failed: exit {proc.returncode}; {log}\n{stdout[-4000:]}\n{stderr[-4000:]}')
+        return stdout + stderr
 
     def versions(self):
         lock = json.loads((self.bundle/'portable-lock.json').read_text(encoding='utf-8-sig'))
@@ -468,9 +501,13 @@ SECTIONS { .isr_vector : { KEEP(*(.isr_vector)) } > FLASH
             deps = verify_pe_dependencies(self.bundle)
             (self.work/'pe-dependencies.json').write_text(json.dumps(deps,indent=2),encoding='utf-8')
             self.builds()
+            diff_fixture = self.work/'Git 差异 fixture'
+            diff_logs = diff_fixture.with_name(diff_fixture.name+'-logs')
+            checkpoints = [diff_fixture.with_name(diff_fixture.name+'-acceptance.json')]
+            checkpoints.extend(diff_logs/(name+'.log') for name in ('full', 'diff-first', 'diff-cached'))
             self.command('real full and repeated Git diff', [self.python, '-B',
                 self.bundle/'validate_portable_diff_target.py', '--bundle', self.bundle,
-                '--work', self.work/'Git 差异 fixture'])
+                '--work', diff_fixture], progress_files=checkpoints, total_seconds=2400)
             if file_hashes(self.bundle) != expected:
                 raise ValueError('Portable runtime modified an installed file outside workspace')
             self.report['result'] = 'PASS'
