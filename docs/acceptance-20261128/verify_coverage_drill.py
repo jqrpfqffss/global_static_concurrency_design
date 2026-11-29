@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import sys
 import uuid
+import time
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -62,7 +64,6 @@ def main():
         def button(scope,title):return scope.get_by_role('button',name=title,exact=True)
         view=page.get_by_role('region',name='当前覆盖证据')
         def committed(store, key, matches):
-            import time
             until=time.monotonic()+20
             while time.monotonic()<until:
                 saved=store.position(key)
@@ -97,8 +98,38 @@ def main():
                      'F07-CoverageCenter-020','F07-CoverageCenter-021')
                 chosen=next(r for r in facts[0]['items'] if r['available'])
                 entry=view.locator('.history-row').filter(has=page.get_by_text(chosen['symbol_id'],exact=True))
-                button(entry,'打开关联变量').click()
-                expect(page.locator('.detail-heading h2')).to_have_text(chosen['symbol']['name'])
+                def open_related(row):
+                    identity=chosen['symbol_id']
+                    def matches(response, endpoint):
+                        url=urlsplit(response.url)
+                        return (
+                            response.request.method=='GET'
+                            and url.path==f'/api/scans/{archive.name}/{endpoint}'
+                            and parse_qs(url.query).get('symbol_id')==[identity]
+                        )
+                    started=time.monotonic()
+                    record={'symbol_id':identity}
+                    proof.setdefault('exact_navigation',[]).append(record)
+                    save()
+                    def observed(response):
+                        for endpoint in ('symbol','symbols'):
+                            if matches(response,endpoint):
+                                record[endpoint+'_response_seconds']=round(time.monotonic()-started,3)
+                    page.on('response',observed)
+                    try:
+                        with page.expect_response(lambda r:matches(r,'symbols')) as listing:
+                            with page.expect_response(lambda r:matches(r,'symbol')) as exact:
+                                button(row,'打开关联变量').click()
+                        for reply in (exact.value,listing.value):
+                            assert reply.ok,(reply.status,urlsplit(reply.url).path)
+                        assert exact.value.json()['symbol_id']==identity
+                        assert [v['symbol_id'] for v in listing.value.json()['items']]==[identity]
+                        expect(page.locator('.detail-heading h2')).to_have_text(chosen['symbol']['name'])
+                        record['heading_seconds']=round(time.monotonic()-started,3)
+                    finally:
+                        page.remove_listener('response',observed)
+                        save()
+                open_related(entry)
                 expect(page.locator('.symbol')).to_have_count(1)
                 store=ReviewStore(scan/'reviews.db',meta)
                 pos=committed(store,'workbench',lambda v:v.get('symbol_id')==chosen['symbol_id'] and v.get('extra',{}).get('symbol_id')==chosen['symbol_id'])
@@ -107,7 +138,7 @@ def main():
                 expect(view.get_by_role('heading',name=f'归档关联身份（{total}）',exact=True)).to_be_visible()
                 assert committed(store,'coverage',lambda v:bool(v.get('selected')) and v['selected'].get('node')==node)['selected']['node']==node
                 check_page(facts[0])
-                button(view.locator('.history-row').filter(has=page.get_by_text(chosen['symbol_id'],exact=True)),'打开关联变量').click()
+                open_related(view.locator('.history-row').filter(has=page.get_by_text(chosen['symbol_id'],exact=True)))
                 expect(page.locator('.symbol')).to_have_count(1)
                 button(page,'清除精确定位').click()
                 expect(button(page,'清除精确定位')).to_have_count(0)

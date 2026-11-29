@@ -4,8 +4,10 @@ from collections import Counter
 from functools import lru_cache
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 
@@ -24,6 +26,7 @@ def main():
     verified = {}
     directories = {}
     closure_checks = {}
+    compiler_aliases = {}
 
     @lru_cache(None)
     def sha(path):
@@ -58,6 +61,46 @@ def main():
             return relative == Path(after).relative_to(roots[1]) and same_target(relative)
         except (TypeError, ValueError, OSError):
             return False
+
+    @lru_cache(None)
+    def compiler_input(side, original, tu):
+        """Bind the retained CMake spelling to this archive's recorded physical compiler."""
+        archive = Path(raw[('before', 'after')[side]])
+        path = Path(original)
+        try:
+            manifest = json.loads((archive/'input_manifest.json').read_text('utf-8-sig'))
+            closure = json.loads((archive/'input_closure.json').read_text('utf-8-sig'))
+            rows = [u for u in closure['units'] if u['source_file'] == tu]
+            if len(rows) != 1 or rows[0]['original_arguments'][0] != original:
+                return None
+            candidates = [Path(k) for k in manifest if Path(k).name.casefold() == path.name.casefold()]
+            if len(candidates) != 1:
+                return None
+            physical = candidates[0].resolve(strict=True)
+            rel = physical.relative_to(roots[side])
+            recorded = manifest[str(candidates[0])] if str(candidates[0]) in manifest else next(
+                value for key, value in manifest.items() if Path(key) == candidates[0])
+            if sha(physical) != recorded:
+                return None
+            if path == physical:
+                return rel
+            if os.name != 'nt' or not path.drive or len(path.parts) < 3:
+                return None
+            tools = roots[side].parent
+            alias = tools.parent/'workspace'/'a'/path.parts[1]
+            if (tools.name != 'tools' or alias.name != hashlib.sha256(str(tools).casefold().encode()).hexdigest()[:32]
+                    or alias.lstat().st_reparse_tag != stat.IO_REPARSE_TAG_MOUNT_POINT
+                    or not alias.samefile(tools) or not alias.joinpath(*path.parts[2:]).samefile(physical)):
+                return None
+            from ecra.windows_build_alias import retained_spelling
+            live = retained_spelling(alias.parent)/alias.name
+            if not live.joinpath(*path.parts[2:]).samefile(physical):
+                return None
+            compiler_aliases[original] = dict(junction=str(alias), physical_tools=str(tools),
+                live_alias=str(live), compiler=str(physical), recorded_sha256=recorded)
+            return rel
+        except (KeyError, IndexError, ValueError, OSError, StopIteration):
+            return None
 
     def manifest_includes(identity):
         if identity in closure_checks:
@@ -112,6 +155,13 @@ def main():
                 x['reason']='Clang 对已到达头文件按绝对路径排序。两套编译器中的对应文件和项目头文件分别核对路径、字节及每个 TU 的完整多重集。'
         elif name=='diff_dependency_storage' and path[-1]=='access_id':
             x['reason']=access_identity(path)
+        elif name=='translation_units' and path[1:]==['original_arguments',0]:
+            left = compiler_input(0, before, path[0])
+            right = compiler_input(1, after, path[0])
+            if left is not None and left == right and file_pair(left):
+                x['reason']='原始编译命令与该 TU 的编译输入逐项对应，两个清单中的编译器文件字节一致。'
+                if before in compiler_aliases or after in compiler_aliases:
+                    x['reason'] += '已核对短路径的 NTFS Junction 和当前驱动器别名，均指向所记录的物理编译器。'
         elif isinstance(before,str) and isinstance(after,str):
             if mapped_file(before,after):
                 x['reason']='同一编译器相对路径，两个物理文件内容相同。目录参数同时核对目录内完整文件清单与字节。'
@@ -134,7 +184,7 @@ def main():
                  variables=raw['variable_counts'],tu=[len(v) for v in tus],classification=raw['classification_counts'],
                  added=raw['added'],removed=raw['removed'],changed=raw['changed'],tu_status_and_macros_equal=raw['tu_status_and_macros_equal'],
                  reasons=counts,unexplained=counts['待解释'],header_closures=closure_checks,
-                 dir_checks=directories,verified_files=verified)
+                 dir_checks=directories,verified_files=verified,compiler_aliases=compiler_aliases)
     summary['passed']=not any([summary['unexplained'],summary['added'],summary['removed'],summary['changed']]) and summary['tu_status_and_macros_equal']
     args.output.mkdir(parents=True,exist_ok=False)
     (args.output/'fields.json').write_text(json.dumps(evidence,ensure_ascii=False,separators=(',',':')),'utf8')

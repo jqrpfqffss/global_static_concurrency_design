@@ -2,7 +2,6 @@
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import sys
 import time
@@ -14,12 +13,43 @@ from playwright.sync_api import sync_playwright
 import yaml
 
 
+def completed_scan(task):
+    state = task['state']
+    if state in ('FAILED', 'TECH_FAILED', 'CANCELLED', 'INTERRUPTED'):
+        raise RuntimeError(f"Scan {task['id']} ended in {state}. {task.get('error') or ''}")
+    return task['scan_id'] if state == 'COMPLETE' else None
+
+
+def observe_tasks(api, task_id, data, workers, proof):
+    requested_at = time.time()
+    try:
+        items = api('/tasks')['items']
+    except TimeoutError:
+        # A slow status page is itself evidence. Keep measuring a known running
+        # worker, then require the service to confirm its actual terminal state.
+        if not task_id or not workers():
+            raise
+        local = json.loads((data/'work/tasks'/task_id/'task.json').read_text('utf-8-sig'))
+        if local.get('id') != task_id or local.get('state') not in {'RUNNING', 'STOP_REQUESTED'}:
+            raise
+        proof['status_read_timeouts'] = proof.get('status_read_timeouts', 0) + 1
+        proof.setdefault('first_unanswered_read_epoch', requested_at)
+        return []
+    gap = proof.pop('first_unanswered_read_epoch', None)
+    if gap is not None:
+        proof['longest_observed_feedback_gap_seconds'] = max(
+            proof.get('longest_observed_feedback_gap_seconds', 0), round(time.time()-gap, 2))
+    return [task for task in items if task['mode'] == 'scan']
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('engine', 'scripts', 'config', 'evidence'):
         parser.add_argument('--'+name, required=True, type=Path)
     parser.add_argument('--expected-tus', required=True, type=int)
     parser.add_argument('--expected-variables', required=True, type=int)
+    parser.add_argument('--peak-gib', type=int, help='Choose an explicit memory budget in the scan task page')
+    parser.add_argument('--workers', type=int, default=8, help='TU workers when using the manual task budget')
     args = parser.parse_args()
     engine = args.engine.resolve(strict=True)
     config = args.config.resolve(strict=True)
@@ -29,6 +59,7 @@ def main():
     sys.path.insert(0, str(args.scripts.resolve(strict=True)))
     from validate_release_workflow import check_and_save_profile, studio
     sys.path.insert(0, str(engine))
+    from ecra.common import replace_file
     from ecra.scan_store import EvidenceProvider
     settings = yaml.safe_load(config.read_text('utf-8-sig'))
     proof = dict(engine=str(engine), config=str(config), data=str(data),
@@ -38,7 +69,7 @@ def main():
     def save():
         path = evidence/'receipt.new'
         path.write_text(json.dumps(proof, ensure_ascii=False, indent=2), 'utf8')
-        os.replace(path, evidence/'receipt.json')
+        replace_file(path, evidence/'receipt.json')
     def workers():
         for proc in psutil.Process().children(recursive=True):
             try:
@@ -68,14 +99,36 @@ def main():
             page.locator('.advanced-yaml > summary').click()
             page.get_by_label('高级完整 YAML', exact=True).fill(json.dumps(settings, ensure_ascii=False))
             proof['profile'] = check_and_save_profile(page)
+            if args.peak_gib is None:
+                start_button = button('开始此配置扫描')
+            else:
+                page.get_by_role('link', name='扫描任务', exact=True).click()
+                budget = page.locator('.task-controls details').first
+                if not budget.evaluate('(element) => element.open'):
+                    budget.locator('summary').click()
+                page.get_by_label('扫描工程配置', exact=True).select_option(proof['profile']['id'])
+                page.get_by_label('资源预设', exact=True).select_option('manual')
+                page.get_by_label('进程树峰值提交预算（GiB）', exact=True).fill(str(args.peak_gib))
+                page.get_by_label('最大 TU 并行数', exact=True).fill(str(args.workers))
+                start_button = button('检查并扫描')
             started = time.monotonic()
-            button('开始此配置扫描').click()
+            if args.peak_gib is None:
+                start_button.click()
+            else:
+                with page.expect_response(lambda r: r.request.method=='POST' and r.url.endswith('/api/tasks')) as created:
+                    start_button.click()
+                assert created.value.ok, created.value.text()
+                policy = created.value.json()['resource_policy']
+                assert policy['preset']=='manual' and policy['peak_bytes']==args.peak_gib*2**30
+                assert policy['workers']==args.workers
+                proof['resource_policy']=policy
+                save()
             last_active = started
             previous = None
             task_id = None
             with (evidence/'resources.jsonl').open('x', encoding='utf8') as log:
                 while True:
-                    tasks = [t for t in api('/tasks')['items'] if t['mode']=='scan']
+                    tasks = observe_tasks(api, task_id, data, workers, proof)
                     if len(tasks) > 1:
                         raise ValueError('The isolated workflow launched multiple scans')
                     state = None
@@ -90,10 +143,9 @@ def main():
                         if task['id'] != task_id:
                             raise ValueError('The active task changed identity')
                         state = task['state']
-                        if state in ('FAILED','TECH_FAILED','CANCELLED'):
-                            raise RuntimeError('Scan ended in '+state+' '+str(task.get('error','')))
-                        if state == 'COMPLETE':
-                            proof['scan_id'] = task['scan_id']
+                        proof['last_task_state'] = state
+                        if scan_id := completed_scan(task):
+                            proof['scan_id'] = scan_id
                             break
                     current = dict(working_set=0, private_commit=0, cpu=0, read=0, written=0, processes=[])
                     for proc in workers():
