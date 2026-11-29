@@ -5,6 +5,7 @@ No simulated answers, synthetic facts, altered firmware, or implicit DB switch.
 The executable, model, engine, checkpoint and any shared DB must be explicit.
 """
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -208,6 +209,7 @@ def main():
                 button.click();button=confirm.get_by_role('button',name='确认重新复核',exact=True)
             page.screenshot(path=str(evidence/('before-'+mode+'.png')))
             started = time.monotonic()
+            clicked_utc = datetime.now(timezone.utc)
             with page.expect_response(lambda response: response.url==base+'/api/tasks'
                                       and response.request.method=='POST') as sent:
                 button.click()
@@ -226,6 +228,7 @@ def main():
             expect(detail.locator('p.identity').filter(has_text=task['id'])).to_be_visible(timeout=30000)
             visible_elapsed = time.monotonic()-started
             result['stages'].append(dict(task_id=task['id'], mode=mode, ingress='Studio button',
+                click_utc=clicked_utc.isoformat(),
                 response_seconds=response_elapsed, feedback_seconds=visible_elapsed,
                 observed_feedback='visible task identity in task center', workers=cfg['review']['workers'],
                 cleanup=cfg['review']['session_cleanup']['enabled']))
@@ -265,6 +268,18 @@ def main():
                 save()
             task = api('/tasks/'+task['id'])
             if task['state'] in {'COMPLETE','FAILED','INTERRUPTED'}:
+                process_starts = [
+                    (datetime.fromisoformat(attempt['started']), row['finding_id'])
+                    for row in current if row['finding_id'] in selected
+                    for attempt in row.get('attempts', [])
+                    if attempt.get('started') and attempt.get('operation_stage') == 'run'
+                ]
+                clicked = datetime.fromisoformat(stage['click_utc'])
+                dispatched = [(stamp, fid) for stamp, fid in process_starts if stamp >= clicked]
+                if dispatched:
+                    first, fid = min(dispatched)
+                    stage['first_archived_dispatch_seconds'] = round((first - clicked).total_seconds(), 3)
+                    stage['first_archived_dispatch_finding'] = fid
                 result['stages'][-1].update(state=task['state'], progress=page.get('progress'), error=task.get('error'))
                 save()
                 if pause_page is not None and not requested:

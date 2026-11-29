@@ -119,7 +119,7 @@ for (const [answers, chosenTab] of [[0, 'relations'], [1, 'source']]) {
       drafts: { get: () => undefined }, headsKey: () => '[]', api: () => pending,
       rememberList: async () => {}, rememberSelectionPosition: () => {}
     }
-    for (const name of ['selected', 'human', 'comment', 'handling', 'draftWarning', 'detailError', 'detailRevision', 'staticFields', 'accesses', 'findings', 'sourceRef', 'sourceLocation']) values[name] = { value: null }
+    for (const name of ['selected', 'human', 'comment', 'handling', 'draftWarning', 'detailError', 'detailRevision', 'staticFields', 'accesses', 'accessPageRequest', 'accessPageError', 'findings', 'sourceRef', 'sourceLocation']) values[name] = { value: null }
     values.detailTab = { value: 'history' }
     const state = componentFunctions('App.vue', ['rowKey', 'loadSelection'], values)
     const loading = state.loadSelection({ symbol_id: 'a.c::state', node: 123, definition_file: 'a.c', definition_line: 3, ai_answer_count: answers })
@@ -141,7 +141,7 @@ test('re-reading the same canonical object keeps the chosen tab and source locat
     api: async () => ({ items: [], heads: [], fingerprint: 'f', handling_status: 'TODO' }),
     rememberList: async () => {}, rememberSelectionPosition: () => {}
   }
-  for (const name of ['human', 'comment', 'handling', 'draftWarning', 'detailError', 'detailRevision', 'staticFields', 'accesses', 'findings', 'sourceRef']) values[name] = { value: null }
+  for (const name of ['human', 'comment', 'handling', 'draftWarning', 'detailError', 'detailRevision', 'staticFields', 'accesses', 'accessPageRequest', 'accessPageError', 'findings', 'sourceRef']) values[name] = { value: null }
   values.selected = { value: item }
   values.sourceLocation = { value: { file: 'caller.c', line: 78 } }
   values.detailTab = { value: 'source' }
@@ -223,3 +223,21 @@ for (const remaining of [100, 0]) {
     assert.equal(state.navigationTarget(-1), remaining ? 99 : null)
   })
 }
+
+test('failed review details retain every archived answer without presenting a current verdict', () => {
+  const first = { finding_id: 'f1', status: 'CONFIRMED', reason: 'earlier signed reply' }
+  const second = { finding_id: 'f1', status: 'LIKELY', reason: 'later signed reply' }
+  const row = { state: 'TECH_FAILED', previous_reviews: [{ answer: first }, { error: 'no answer' }, { answer: second }] }
+  const selected = { value: row }
+  const component = componentFunctions('ReviewCenter.vue', ['historicalAnswers'],
+    { selected, computed: read => ({ get value() { return read() } }) })
+  const history = () => Array.from(vm.runInContext('historicalAnswers.value', component))
+  assert.deepEqual(history(), [second, first])
+  assert.deepEqual(row.previous_reviews.map(r => r.answer), [first, undefined, second])
+  selected.value = { state: 'STALE', answer: first }
+  assert.deepEqual(history(), [first])
+  selected.value = { state: 'DONE', answer: second, previous_reviews: [{ answer: first }] }
+  assert.deepEqual(history(), [])
+  selected.value = { state: 'TECH_FAILED' }
+  assert.deepEqual(history(), [])
+})
