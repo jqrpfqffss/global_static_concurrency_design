@@ -336,6 +336,24 @@ class WindowsResourcePressureTests(unittest.TestCase):
         self.assertEqual(events[0]['errno'], 13)
         self.assertEqual(self.scheduler.consumed, [str(i) for i in range(5)])
 
+    def test_slow_diagnostic_cannot_consume_the_only_retry(self):
+        events = []
+        with windows_file_holder(self.pressure) as (release, released):
+            def record(event):
+                events.append(event)
+                if event['status'] == 'RETRYING':
+                    release.set()
+                    self.assertTrue(released.wait(3))
+                    time.sleep(.06)
+
+            with (patch('ecra.resource_control.RETRY_DEADLINE', .04),
+                  patch('ecra.scan_diagnostics.record_resource_control', side_effect=record)):
+                self.scheduler.scan(5, 2)
+        self.assertEqual([event['status'] for event in events], ['RETRYING', 'RECOVERED'])
+        self.assertEqual(events[-1]['attempts'], 2)
+        self.assertEqual(self.scheduler.submitted, [str(i) for i in range(5)])
+        self.assertEqual(self.scheduler.consumed, self.scheduler.submitted)
+
     def test_real_exclusive_reader_held_until_terminal_failure(self):
         with windows_file_holder(self.pressure) as (_, released):
             with self.assertRaises(ResourceControlError) as raised:
