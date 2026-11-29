@@ -80,7 +80,7 @@ def read_limit(path, budget, *, completed, total, on_event):
                     raise ResourceControlError(record) from exc
                 error = exc
                 retryable = isinstance(exc, (PermissionError, FileNotFoundError))
-                if retryable and attempts <= len(RETRY_DELAYS) and (attempts == 1 or time.monotonic() < deadline):
+                if retryable and attempts <= len(RETRY_DELAYS):
                     if attempts == 1:
                         event('RETRYING', 'read', exc, f'资源调度信息暂时无法读取，正在重试。已处理 {completed}/{total}。')
                     wake_at = min(deadline, time.monotonic() + RETRY_DELAYS[attempts - 1])
@@ -90,8 +90,8 @@ def read_limit(path, budget, *, completed, total, on_event):
                         if remaining <= 0:
                             break
                         time.sleep(min(remaining, STOP_POLL_SECONDS))
-                    # The diagnostic write or sleep may itself reach the deadline.
-                    # Perform the scheduled read before declaring the file still unavailable.
+                    # The deadline bounds time spent backing off. Slow diagnostics
+                    # or OS scheduling cannot use up the remaining read attempts.
                     continue
                 message = '资源调度信息持续无法读取' if retryable else '资源调度信息无法读取'
                 record = event('FAILED', 'read', exc,

@@ -92,6 +92,33 @@ class ResourcePressureTests(unittest.TestCase):
         self.assertEqual([row['status'] for row in events], ['RETRYING', 'RECOVERED'])
         self.assertEqual(events[-1]['retries'], 1)
 
+    def test_preemption_bounds_waits_without_dropping_remaining_reads(self):
+        from ecra.resource_control import read_limit
+
+        write_json(self.pressure, dict(parallel_limit=2))
+        original_open = Path.open
+        attempts = []
+        events = []
+        clock = [0.0]
+
+        def open_file(path, *args, **kwargs):
+            attempts.append(path)
+            if len(attempts) <= 3:
+                raise PermissionError(13, 'temporarily in use', str(path))
+            return original_open(path, *args, **kwargs)
+
+        def record(event):
+            events.append(event['status'])
+            clock[0] = 2.0
+
+        with (patch.object(Path, 'open', open_file),
+              patch('ecra.resource_control.time.monotonic', side_effect=lambda: clock[0]),
+              patch('ecra.resource_control.time.sleep') as sleep):
+            self.assertEqual(read_limit(self.pressure, 8, completed=6, total=20, on_event=record), 2)
+        self.assertEqual(events, ['RETRYING', 'RECOVERED'])
+        self.assertEqual(attempts, [self.pressure] * 4)
+        sleep.assert_not_called()
+
     def test_existing_worker_is_kept_during_retry_and_limit_is_clamped(self):
         write_json(self.pressure, dict(parallel_limit=8))
         waiting, release = threading.Event(), threading.Event()
