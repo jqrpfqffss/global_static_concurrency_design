@@ -401,16 +401,25 @@ class StudioAPITests(unittest.TestCase):
     def test_profile_preserves_raw_yaml_unknown_fields_and_comments(self):
         fw = Path(self.tmp.name)/'firmware'; fw.mkdir()
         raw = f'# 人工注释不能丢失\nversion: 1\nproject:\n  root: {json.dumps(str(fw))}\nanalysis: {{}}\nfuture_custom: {{keep: true}}\nreview: {{enabled: false}}\n'
-        checked = self.client.post('/api/profiles/check',json={'yaml':raw})
-        self.assertEqual(checked.status_code,200,checked.text)
-        self.assertFalse(checked.json()['ready_for_scan'])
-        saved = self.client.post('/api/profiles',json={'yaml':raw})
+        from unittest.mock import patch
+        from ecra.portable import git_status
+        with patch('ecra.portable.git_status', wraps=git_status) as probe:
+            checked = self.client.post('/api/profiles/check',json={'yaml':raw})
+            self.assertEqual(checked.status_code,200,checked.text)
+            self.assertFalse(checked.json()['ready_for_scan'])
+            saved = self.client.post('/api/profiles',json={'yaml':raw})
+            self.assertEqual(probe.call_count,1,'Saving an already checked configuration should not launch Git again')
         self.assertEqual(saved.status_code,200,saved.text)
         reopened = self.client.get('/api/profiles').json()['items'][0]
         self.assertEqual(reopened['yaml'],raw)
         self.assertEqual(list(fw.iterdir()),[])
         # Concurrent stale editor cannot overwrite another saved revision.
         self.assertEqual(self.client.post('/api/profiles',json={'yaml':raw,'id':saved.json()['id'],'revision':'bad'}).status_code,409)
+        for other_root in ('relative-firmware', str(fw/'does-not-exist')):
+            edited = raw.replace(json.dumps(str(fw)), json.dumps(other_root))
+            attempt = self.client.post('/api/profiles', json={**saved.json(), 'yaml': edited})
+            self.assertEqual(attempt.status_code, 400, attempt.text)
+        self.assertEqual(self.client.get('/api/profiles').json()['items'][0]['yaml'], raw)
 
     def test_unsafe_source_modes_rejected_with_actionable_error(self):
         fw = Path(self.tmp.name)/'firmware'; fw.mkdir()

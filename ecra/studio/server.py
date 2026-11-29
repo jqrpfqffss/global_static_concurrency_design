@@ -1011,11 +1011,8 @@ def _create_app(data_root, *, token, authority, startup):
         cfg, _ = load_config(root, path)
         return check(cfg['review'], project=root)
 
-    @app.post('/api/profiles/check')
-    def check_profile(payload: dict):
+    def profile_workspace(payload):
         from ..config import load_config, configured_project_root, read_yaml
-        from ..portable import git_status, tool_path
-        import shutil
         work = no_links(data/'work'); work.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='profile-check-', dir=work) as folder:
             path = Path(folder)/'semantics.yaml'
@@ -1030,29 +1027,35 @@ def _create_app(data_root, *, token, authority, startup):
             from ..workspace import using_data_root
             with using_data_root(data):
                 ws = formal_workspace(root, cfg['analysis'])
-            checks = []
-            for tool in ('cmake', 'arm-none-eabi-gcc', 'git'):
-                if tool == 'git':
-                    status = git_status()
-                    checks.append(dict(tool=tool, path=status['path'], available=status['running'],
-                                       version=status['version'], repair=status.get('error', '')))
-                    continue
-                repair = ''
-                try:
-                    resolved = tool_path(tool)
-                    found = Path(resolved).is_file() or shutil.which(resolved) is not None
-                except ValueError as exc:
-                    resolved = str(exc); found = False; repair = str(exc)
-                checks.append(dict(tool=tool, path=resolved, available=found,
-                    repair='' if found else repair or '请在Portable工具清单中安装/核对 '+tool+'，并重新检查。'))
-            return dict(project_id=ws.project_id, project_root=str(root), data_root=ws.workspace_root,
-                        checks=checks, ready_for_scan=False,
-                        note='配置与工具路径检查；启动扫描后才执行真实构建、Clang、输入闭包及持久化校验。')
+            return dict(project_id=ws.project_id, project_root=str(root), data_root=ws.workspace_root)
+
+    @app.post('/api/profiles/check')
+    def check_profile(payload: dict):
+        from ..portable import git_status, tool_path
+        import shutil
+        workspace = profile_workspace(payload)
+        checks = []
+        for tool in ('cmake', 'arm-none-eabi-gcc', 'git'):
+            if tool == 'git':
+                status = git_status()
+                checks.append(dict(tool=tool, path=status['path'], available=status['running'],
+                                   version=status['version'], repair=status.get('error', '')))
+                continue
+            repair = ''
+            try:
+                resolved = tool_path(tool)
+                found = Path(resolved).is_file() or shutil.which(resolved) is not None
+            except ValueError as exc:
+                resolved = str(exc); found = False; repair = str(exc)
+            checks.append(dict(tool=tool, path=resolved, available=found,
+                repair='' if found else repair or '请在Portable工具清单中安装/核对 '+tool+'，并重新检查。'))
+        return dict(**workspace, checks=checks, ready_for_scan=False,
+                    note='配置与工具路径检查；启动扫描后才执行真实构建、Clang、输入闭包及持久化校验。')
 
     @app.post('/api/profiles')
     @profile_transaction
     def save_profile(payload: dict):
-        checked = check_profile(payload)
+        checked = profile_workspace(payload)
         ident = payload.get('id') or uuid.uuid4().hex
         if not IDENTITY.fullmatch(ident):
             raise ValueError('配置身份无效')
