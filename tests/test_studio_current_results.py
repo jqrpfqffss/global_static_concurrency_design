@@ -81,6 +81,21 @@ class CurrentResultsTests(unittest.TestCase):
         self.assertEqual(self.by_id()['risk']['current_result'],'SAFE')
         self.assertEqual(self.query.current_summary()['pending_count'],7)
 
+    def test_resume_locates_an_eligible_identity_in_the_current_queue_order(self):
+        options=dict(review_scope='pending',sort='name',order='desc')
+        rows=self.query.symbols(**options)['items']
+        saved=rows[5]['symbol_id']
+        found=self.query.symbols(**options,limit=2,focus_symbol=saved)
+        self.assertEqual(found['offset'],4)
+        self.assertEqual(found['items'],rows[4:6])
+        for missing in (dict(focus_symbol=saved,focus_side='baseline'),dict(focus_symbol='static-safe')):
+            page=self.query.symbols(**options,offset=4,limit=2,**missing)
+            self.assertEqual(page['items'],rows[:2])
+        self.store.append(saved,self.provider.fingerprint(saved),decision='CONFIRMED_RISK',
+                          reviewer='协议夹具',comment='测试事务',expected_heads=[])
+        self.assertEqual(self.query.symbols(**options,focus_symbol=saved,limit=2)['offset'],0)
+        self.assertNotIn(saved,[r['symbol_id'] for r in self.query.symbols(**options)['items']])
+
     def test_static_and_human_history_are_untouched_when_ai_becomes_safe(self):
         raw=hashlib.sha256((self.out/'scan.db').read_bytes()).hexdigest()
         event=self.store.append('risk',self.provider.fingerprint('risk'),decision='CONFIRMED_RISK',reviewer='协议夹具',comment='测试事务，不是工程签署',expected_heads=[])

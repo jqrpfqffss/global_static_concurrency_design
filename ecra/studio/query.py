@@ -62,7 +62,8 @@ class QueryService:
         conn.create_function('ecra_inherited_handling',1,lambda sid:state(sid)['handling_status'])
 
     def symbols(self, *, reviews=None, search='', classification='', human_decision='', handling_status='',
-                file='',function='',context='',coverage='',ai_state='',current_result='',review_scope='all',diff='',symbol_id='',sort='priority',order='asc',offset=0, limit=50):
+                file='',function='',context='',coverage='',ai_state='',current_result='',review_scope='all',diff='',symbol_id='',sort='priority',order='asc',offset=0, limit=50,
+                focus_symbol='',focus_side='current'):
         self.evidence._bounds(offset, limit)
         sorts={
             'priority':["CASE s.current_result WHEN 'CONFIRMED' THEN 0 WHEN 'LIKELY' THEN 1 WHEN 'UNKNOWN' THEN 2 ELSE 3 END"],
@@ -73,7 +74,7 @@ class QueryService:
                 "WHEN 'CONFIRMED_SAFE' THEN 5 ELSE 6 END END"]}
         if not isinstance(sort,str) or sort not in sorts or order not in {'asc','desc'}:
             raise ValueError('列表排序只接受风险/名称/定义位置/待办优先级和升序/降序')
-        ordering=','.join(field+' '+order.upper() for field in sorts[sort])+',s.ordinal ASC'
+        ordering=','.join(field+' '+order.upper() for field in sorts[sort])+',s.ordinal ASC,s.evidence_side'
         terms, args = [], []
         if symbol_id:
             terms.append('s.symbol_id=?');args.append(symbol_id)
@@ -115,7 +116,16 @@ class QueryService:
             self._attach_human(conn)
             source, values = self._result_rows(conn, terms, args, diff)
             total = conn.execute('SELECT count(*) FROM ('+source+')', values).fetchone()[0]
-            rows = [dict(row) for row in conn.execute('SELECT s.* FROM ('+source+') s ORDER BY '+ordering+',s.evidence_side LIMIT ? OFFSET ?',
+            if focus_symbol:
+                if focus_side not in {'current','baseline'}:
+                    raise ValueError('保存位置的证据侧必须为当前或基准。')
+                ranked = ('SELECT s.symbol_id,s.evidence_side,row_number() OVER (ORDER BY '+ordering+
+                          ') - 1 AS position FROM ('+source+') s')
+                row = conn.execute('SELECT position FROM ('+ranked+') WHERE symbol_id=? AND evidence_side=?',
+                                   [*values,focus_symbol,focus_side]).fetchone()
+                # A signed or removed object may no longer be in the filtered queue.
+                offset = (row[0] // limit) * limit if row else 0
+            rows = [dict(row) for row in conn.execute('SELECT s.* FROM ('+source+') s ORDER BY '+ordering+' LIMIT ? OFFSET ?',
                 [*values,limit,offset])]
             applied_revision = revision(conn)
             if reviews is not None:

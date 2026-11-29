@@ -104,9 +104,27 @@ int main(void)
             parse_answer(json.dumps(wrong),packet['finding_id'],self.root,packet=packet)
         legacy=dict(packet,unprotected_rmw_pair=dict(packet['unprotected_rmw_pair'],proof_version=2))
         self.assertEqual(parse_answer(json.dumps(wrong),packet['finding_id'],self.root,packet=legacy),wrong)
-        # A scope boundary can be supplementary evidence alongside a real access.
-        supported=self.reply(packet,'CONFIRMED',[(6,'中断执行 ++events'),(7,'++events 所在中断函数的结束位置')])
+        # A scope boundary is legitimate supplementary evidence for the two actual updates.
+        supported=self.reply(packet,'CONFIRMED',[(6,'中断执行 ++events'),(13,'前台执行 ++events'),(7,'++events 所在中断函数的结束位置')])
         self.assertEqual(parse_answer(json.dumps(supported),packet['finding_id'],self.root,packet=packet),supported)
+
+    def test_function_entry_cannot_substitute_for_the_missing_member_of_a_confirmed_pair(self):
+        packet,*_=self.packet()
+        locations=[(1,'变量定义'),(3,'访问点 1：++events; - ISR 上下文 RMW 操作，无保护'),
+                   (13,'访问点 2：++events; - Main 上下文 RMW 操作，无保护')]
+        answer=self.reply(packet,'CONFIRMED',locations)
+        with self.assertRaises(RMWFactConflictError):
+            parse_answer(json.dumps(answer),packet['finding_id'],self.root,packet=packet)
+        old=dict(packet,unprotected_rmw_pair=dict(packet['unprotected_rmw_pair'],proof_version=3))
+        self.assertEqual(parse_answer(json.dumps(answer),packet['finding_id'],self.root,packet=old),answer)
+
+        # A genuine different line can explain e.g. an independent access or a caller's application contract.
+        (self.root/'consumer.c').write_text('void record_lost_event(void) { errors++; }\n','utf8')
+        independent=self.reply(packet,'CONFIRMED',[(13,'前台更新')])
+        independent['evidence'].append(dict(file='consumer.c',line=1,claim='独立的消费端错误处理'))
+        self.assertEqual(parse_answer(json.dumps(independent),packet['finding_id'],self.root,packet=packet),independent)
+        uncertain=self.reply(packet,'NEED_MORE_CONTEXT',[(1,'只核实了声明')])
+        self.assertEqual(parse_answer(json.dumps(uncertain),packet['finding_id'],self.root,packet=packet),uncertain)
 
     def test_response_is_reread_once_and_accepted_only_with_the_new_evidence(self):
         packet,cfg,facts,report=self.packet()

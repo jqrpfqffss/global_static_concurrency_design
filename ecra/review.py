@@ -884,6 +884,7 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                 pair = packet['unprotected_rmw_pair']
                 prompt += '归档中可回读的更新位置：' + '、'.join(
                     f"{site['file']}:{site['line']}（{site['context']}）" for site in pair['sites']) + '。\n'
+                prompt += '如果 CONFIRMED 依据这两个更新点，请将两处实际执行更新的文件和行号分别写入 evidence；其他独立依据按实际位置引用。\n'
             prompt += ('\n大型事实可能采用无损共享存储：JSON 根含 _ecra_shared_json=1 时，'
                 'reference_key 指定引用字段，pool 按子节点在前排列，value 是完整逻辑对象；'
                 '先还原池引用，再读取变量、访问和调用边。SQLite 的 ecra_shared_json_metadata/'

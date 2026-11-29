@@ -445,13 +445,15 @@ def _create_app(data_root, *, token, authority, startup):
     @app.get('/api/scans/{scan_id}/symbols')
     def symbols(scan_id: str, search: str='', classification: str='', human_decision: str='',
                 handling_status: str='',file: str='',function: str='',context: str='',coverage: str='',ai_state: str='',
-                current_result: str='',review_scope: str='all',diff: str='',symbol_id: str='',sort: str='priority',order: str='asc',offset: int=0, limit: int=50):
+                current_result: str='',review_scope: str='all',diff: str='',symbol_id: str='',sort: str='priority',order: str='asc',offset: int=0, limit: int=50,
+                focus_symbol: str='',focus_side: str='current'):
         from .query import QueryService
         _, reviews = stores(scan_id)
         query = QueryService(scan_path(scan_id))
         return query.symbols(reviews=reviews, search=search, classification=classification,
             human_decision=human_decision,handling_status=handling_status,file=file,function=function,context=context,
-            coverage=coverage,ai_state=ai_state,current_result=current_result,review_scope=review_scope,diff=diff,symbol_id=symbol_id,sort=sort,order=order,offset=offset,limit=limit)
+            coverage=coverage,ai_state=ai_state,current_result=current_result,review_scope=review_scope,diff=diff,symbol_id=symbol_id,sort=sort,order=order,offset=offset,limit=limit,
+            focus_symbol=focus_symbol,focus_side=focus_side)
 
     @app.get('/api/scans/{scan_id}/result-revision')
     def result_revision(scan_id: str):

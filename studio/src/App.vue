@@ -216,15 +216,27 @@ async function refresh() {
 function listKey(){return JSON.stringify([scan.value,listIdentity(),offset.value])}
 const listMatches=computed(()=>appliedListKey.value===listKey())
 const listAligned=computed(()=>listMatches.value&&listRevision.value===summary.value?.result_revision)
-async function loadList() {
+type ReviewLocation = {symbol_id?:string, evidence_side?:string}
+let pendingList:{request:number,key:string,revision:string,focus:string,promise:Promise<void>}|null=null
+async function loadList(location?:ReviewLocation) {
   requireScanReady()
   extra.value.diff = summary.value.diff ? 'changes' : ''
-  const mine=++listRequest, key=listKey(), base=apiScan.value, expected=summary.value.result_revision
+  const key=listKey(), expected=summary.value.result_revision
+  const focus=location?.symbol_id?JSON.stringify([location.symbol_id,location.evidence_side||'current']):''
+  if(pendingList?.request===listRequest && pendingList.key===key && pendingList.revision===expected &&
+      (!focus || pendingList.focus===focus))return pendingList.promise
+  const request=++listRequest
+  const pending={request,key,revision:expected,focus,promise:readList(request,key,apiScan.value,expected,location)}
+  pendingList=pending
+  try{await pending.promise}finally{if(pendingList===pending)pendingList=null}
+}
+async function readList(mine:number,key:string,base:string,expected:string,location?:ReviewLocation) {
   const current=()=>mine===listRequest&&key===listKey()&&summary.value?.result_revision===expected
   loading.value=true
   listError.value=''
   try {
     const params=new URLSearchParams({search:search.value,classification:classification.value,human_decision:humanFilter.value,offset:String(offset.value),limit:'50',...extra.value,review_scope:listScope()})
+    if(location?.symbol_id){params.set('focus_symbol',location.symbol_id);params.set('focus_side',location.evidence_side||'current')}
     let value=await api(base+'/symbols?'+params)
     if(!current())return
     const last=value.total?Math.floor((value.total-1)/50)*50:0
@@ -368,8 +380,11 @@ async function continueReview(historyId?:unknown) {
     if(typeof historyId==='string'){scan.value=historyId;await refresh();if(scan.value!==historyId||summary.value?.binding?.scan_id!==historyId)throw Error('所选历史归档已不可用；请返回历史重新查询。')}
     requireScanReady()
     go('reviews');search.value='';classification.value='';humanFilter.value='';extra.value=defaultFilters();offset.value=0
-    const position=await api(apiScan.value+'/position');await loadList()
-    if(!listAligned.value)return
+    const id=scan.value,position=await api(apiScan.value+'/position')
+    if(scan.value!==id||route.value!=='reviews')return
+    await loadList(position)
+    if(scan.value!==id||route.value!=='reviews')return
+    if(!listAligned.value)throw Error(listError.value||'待办列表在定位期间已更新，请再次继续上次位置。')
     const item=items.value.find(x=>x.symbol_id===position?.symbol_id&&x.evidence_side===(position?.evidence_side||'current'))||items.value[0]
     if(item)await loadSelection(item);else returnList()
   })
