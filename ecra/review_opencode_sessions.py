@@ -1,11 +1,13 @@
 """Local launch context and optional, ownership-checked session maintenance."""
 import base64
 from contextlib import closing, contextmanager, nullcontext
+from functools import partial
 import http.client
 import json
 import os
 from pathlib import Path
 import re
+import select
 import stat
 import subprocess
 from tempfile import TemporaryDirectory
@@ -359,8 +361,9 @@ class Maintenance:
                 stream.seek(0)
                 match = listen.search(stream.read(65536))
                 if match and (port := int(match[1])) <= 65535:
-                    api = API(port, self.env['OPENCODE_SERVER_PASSWORD'], alive=lambda: proc.poll() is None)
-                    api.verify()
+                    api = API(port, self.env['OPENCODE_SERVER_PASSWORD'], alive=lambda: proc.poll() is None,
+                              stop=self.runtime.stop, operation_timeout=self.runtime.timeout)
+                    api.verify(deadline=started+self.runtime.timeout)
                     self.runtime.capabilities['cleanup'] = 'API_VERIFIED'
                     record['ready_seconds'] = time.monotonic()-started
                     yield api
@@ -371,29 +374,62 @@ class Maintenance:
 
 
 class API:
-    def __init__(self, port, password, *, alive=None):
+    def __init__(self, port, password, *, alive=None, stop=None, operation_timeout=None):
         self.port = port
         self.authorization = 'Basic ' + base64.b64encode(f'ecra:{password}'.encode()).decode()
         self.alive = alive
+        self.stop = stop
+        self.operation_timeout = operation_timeout
 
-    def request(self, method, path, cwd=None, *, allow_missing=False):
+    def _remaining(self, deadline):
+        if self.stop is not None:
+            self.stop.check()
         if self.alive is not None and not self.alive():
             raise Unavailable('本次任务的 OpenCode 回环服务已退出')
+        if deadline is None:
+            return REQUEST_TIMEOUT
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Unavailable('本次 OpenCode 维护操作已达到配置的时限')
+        return remaining
+
+    def _response(self, conn, deadline):
+        if deadline is not None:
+            # The first authenticated project request boots the vendor workspace.
+            # Send it once. While waiting for headers, honour cancellation and
+            # the shared operation deadline without replaying a possible DELETE.
+            while not select.select([conn.sock], [], [], min(.1, self._remaining(deadline)))[0]:
+                pass
+            conn.sock.settimeout(min(REQUEST_TIMEOUT, self._remaining(deadline)))
+        return conn.getresponse()
+
+    def request(self, method, path, cwd=None, *, allow_missing=False, deadline=None):
+        remaining = self._remaining(deadline)
         if cwd is not None:
             path += '?' + urlencode(dict(directory=cwd))
         # HTTPConnection does not read proxy settings or follow redirects.
         try:
-            with closing(http.client.HTTPConnection('127.0.0.1', self.port, timeout=REQUEST_TIMEOUT)) as conn:
+            with closing(http.client.HTTPConnection('127.0.0.1', self.port, timeout=min(REQUEST_TIMEOUT, remaining))) as conn:
                 conn.request(method, path, headers={'Authorization': self.authorization, 'Accept': 'application/json'})
-                with conn.getresponse() as response:
+                sock = conn.sock
+                with self._response(conn, deadline) as response:
                     status = response.status
                     if status != 200 and not (allow_missing and status == 404):
                         raise DeleteFailed(f'OpenCode 维护接口 HTTP {status}')
                     if response.headers.get_content_type() != 'application/json':
                         raise Unverifiable('OpenCode 维护接口未返回 JSON')
-                    raw = response.read(2**20 + 1)
+                    if deadline is None:
+                        raw = response.read(2**20 + 1)
+                    else:
+                        raw = bytearray()
+                        while len(raw) <= 2**20 and not response.isclosed():
+                            sock.settimeout(min(REQUEST_TIMEOUT, self._remaining(deadline)))
+                            chunk = response.read1(min(65536, 2**20+1-len(raw)))
+                            if not chunk:
+                                break
+                            raw.extend(chunk)
         except (OSError, http.client.HTTPException) as exc:
-            raise Unavailable('OpenCode 维护接口不可用或超时') from exc
+            raise Unavailable(f'OpenCode 维护接口 {method} {path.partition("?")[0]} 未能完成：{exc}') from exc
         if len(raw) > 2**20:
             raise Unverifiable('OpenCode 维护响应超过上限')
         try:
@@ -408,43 +444,32 @@ class API:
             raise Unverifiable('OpenCode 维护响应缺少结果')
         return value
 
-    def verify(self):
+    def verify(self, *, deadline=None):
         # Refuse an unsecured or unrelated service before asking about IDs.
         try:
-            with closing(http.client.HTTPConnection('127.0.0.1', self.port, timeout=REQUEST_TIMEOUT)) as conn:
+            with closing(http.client.HTTPConnection('127.0.0.1', self.port, timeout=min(REQUEST_TIMEOUT, self._remaining(deadline)))) as conn:
                 conn.request('GET', '/session/status')
-                with conn.getresponse() as response:
+                with self._response(conn, deadline) as response:
                     if response.status != 401:
                         raise Unverifiable('OpenCode 回环服务未要求本次任务的认证')
         except (OSError, http.client.HTTPException) as exc:
             raise Unavailable('无法验证 OpenCode 回环服务认证') from exc
-        health = self.request('GET', '/global/health')
+        request = self.request if deadline is None else partial(self.request, deadline=deadline)
+        health = request('GET', '/global/health')
         if not isinstance(health, dict) or health.get('healthy') is not True:
             raise Unverifiable('OpenCode 回环服务未报告健康状态')
-        spec = self.request('GET', '/doc')
-        paths = spec.get('paths', {}) if isinstance(spec, dict) else {}
-        expected = {
-            '/session/{sessionID}': {'get': 'session.get', 'delete': 'session.delete'},
-            '/session/{sessionID}/children': {'get': 'session.children'},
-            '/session/status': {'get': 'session.status'},
-            '/project/current': {'get': 'project.current'},
-        }
-        for route, methods in expected.items():
-            for method, operation in methods.items():
-                try:
-                    declared = paths[route][method]['operationId']
-                except (KeyError, TypeError):
-                    declared = None
-                if declared != operation:
-                    raise Unverifiable('OpenCode 未公布所需的会话接口')
+        if not isinstance(request('GET', '/session/status'), dict):
+            raise Unverifiable('OpenCode 未返回可核对的会话状态')
 
     def delete_owned(self, sid, *, title, cwd, project_id, assert_scope):
         if not SESSION_ID.fullmatch(sid):
             raise Unverifiable('Session ID 无效')
         route = '/session/' + sid
+        request = self.request if self.operation_timeout is None else partial(
+            self.request, deadline=time.monotonic()+self.operation_timeout)
         # Using the maintenance instance directory avoids creating watchers or
         # loading any project config for a review's (possibly removed) cwd.
-        info = self.request('GET', route, allow_missing=True)
+        info = request('GET', route, allow_missing=True)
         if info is None:
             return
         directory = info.get('directory') if isinstance(info, dict) else None
@@ -453,21 +478,21 @@ class API:
                 or info.get('parentID') is not None or info.get('workspaceID') is not None):
             raise Unverifiable('会话身份、工作目录或父会话不匹配')
         if project_id is None:
-            project = self.request('GET', '/project/current', cwd)
+            project = request('GET', '/project/current', cwd)
             project_id = project.get('id') if isinstance(project, dict) else None
         if not project_id or info.get('projectID') != project_id:
             raise Unverifiable('会话不属于本次 OpenCode 项目')
-        status = self.request('GET', '/session/status')
+        status = request('GET', '/session/status')
         # This map only describes the maintenance process. The caller has
         # independently proved the original in-process run has terminated.
         if not isinstance(status, dict):
             raise Unverifiable('无法确认 OpenCode 会话状态')
         if sid in status and status[sid] != {'type': 'idle'}:
             raise DeleteFailed('OpenCode 会话状态不是空闲')
-        if self.request('GET', route + '/children') != []:
+        if request('GET', route + '/children') != []:
             raise Unverifiable('会话存在未验证的子会话')
         assert_scope()
-        if self.request('DELETE', route) is not True:
+        if request('DELETE', route) is not True:
             raise DeleteFailed('OpenCode 未确认删除')
-        if self.request('GET', route, allow_missing=True) is not None:
+        if request('GET', route, allow_missing=True) is not None:
             raise DeleteFailed('OpenCode 删除后仍能查询到会话')

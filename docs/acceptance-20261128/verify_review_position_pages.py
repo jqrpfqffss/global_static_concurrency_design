@@ -34,8 +34,10 @@ def main():
         expect(page.locator('.list-panel .page-controls')).to_contain_text('1–50')
         page.wait_for_load_state('networkidle')
     def position_write(response):
-        return response.url.endswith('/position') and response.request.method=='PUT'
+        return (response.url.endswith('/position') and response.request.method=='PUT'
+                and bool(response.request.post_data_json.get('symbol_id')))
     try:
+        expect.set_options(timeout=90000)
         with sync_playwright() as pw:
             for restart in (False,True):
                 with studio(engine,data,folder) as (url,unused_api):

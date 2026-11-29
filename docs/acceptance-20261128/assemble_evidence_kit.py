@@ -150,7 +150,10 @@ def main():
         if selected.is_file() and selected.suffix=='.json':
             metadata=json.loads(selected.read_text('utf-8-sig'))
             if isinstance(metadata,dict):
-                for operation in [metadata,*metadata.get('operations',[])]:
+                operations=metadata.get('operations',[])
+                if isinstance(operations,dict):operations=operations.values()
+                for operation in [metadata,*operations]:
+                    if not isinstance(operation,dict):continue
                     receipt=operation.get('receipt')
                     if isinstance(receipt,str) and Path(receipt).is_file():select(receipt)
     for p in sorted(screenshots):

@@ -167,7 +167,13 @@ def main():
                 detail=page.locator('details.profile-check')
                 if detail.get_attribute('open') is None:detail.locator('summary').click()
                 expect(detail).to_contain_text(str(project));expect(detail).to_contain_text(str(data))
-                btn('保存独立配置').click();expect(page.get_by_role('status').filter(has_text='配置已保存')).to_be_visible()
+                with page.expect_response(lambda r: r.url.endswith('/api/profiles') and r.request.method=='GET') as refreshed:
+                    with page.expect_response(lambda r: r.url.endswith('/api/profiles') and r.request.method=='POST') as saved:
+                        btn('保存独立配置').click()
+                assert saved.value.ok and refreshed.value.ok
+                saved_id=saved.value.json()['id']
+                assert saved_id in {item['id'] for item in refreshed.value.json()['items']}
+                expect(page.get_by_role('status').filter(has_text='配置已保存')).to_be_visible()
                 persisted=next((data/'projects').glob('*/profiles/*.yaml'))
                 assert yaml.safe_load(persisted.read_text('utf-8'))==staged
                 state['profile']=str(persisted);state['profile_sha256']=hashlib.sha256(persisted.read_bytes()).hexdigest()

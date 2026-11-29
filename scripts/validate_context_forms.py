@@ -18,6 +18,7 @@ import uuid
 TOOL=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(TOOL))
 from ecra.report_package import sha256
+from scripts.validate_opencode_project import wait_for_session
 import yaml
 
 
@@ -45,10 +46,7 @@ def main():
     browser=context=playwright=None
     try:
         deadline=time.monotonic()+60
-        while not session.exists():
-            if server.poll() is not None or time.monotonic()>deadline:raise RuntimeError('Studio failed to start; see server.log')
-            time.sleep(.1)
-        info=json.loads(session.read_text(encoding='utf-8'));base='http://'+info['authority']
+        info=wait_for_session(session,server,deadline);base='http://'+info['authority']
         while True:
             try:
                 urllib.request.urlopen(urllib.request.Request(base+'/api/bootstrap',headers={'X-ECRA-Session':info['token']}),timeout=1).close();break

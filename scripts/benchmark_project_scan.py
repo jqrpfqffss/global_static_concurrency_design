@@ -4,7 +4,6 @@ from collections import Counter
 import math
 import os
 from pathlib import Path
-import subprocess
 import sys
 import time
 
@@ -80,9 +79,10 @@ def main():
         result = dict(identity, complete=False, memory_sampling_errors=0)
         write_json(evidence/'execution.json', result)
         started, peak = time.monotonic(), 0
-        with (evidence/'console.log').open('w', encoding='utf-8') as stream:
-            proc = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
-                                    env=dict(os.environ, PYTHONIOENCODING='utf-8'))
+        from ecra.review_process import owned_child_process
+        with (evidence/'console.log').open('wb') as stream, owned_child_process(
+                command, cwd=Path.cwd(), env=dict(os.environ, PYTHONIOENCODING='utf-8'),
+                stdout=stream, stderr=stream) as proc:
             while proc.poll() is None:
                 try:
                     parent = psutil.Process(proc.pid)

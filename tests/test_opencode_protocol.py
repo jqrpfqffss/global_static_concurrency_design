@@ -186,16 +186,73 @@ def test_optional_api_health_ignores_unrelated_version_metadata(monkeypatch, hea
         def close(self): pass
     monkeypatch.setattr('http.client.HTTPConnection', Connection)
     api = API(1, 'test-only')
-    routes = {'/session/{sessionID}': {'get': 'session.get', 'delete': 'session.delete'},
-              '/session/{sessionID}/children': {'get': 'session.children'},
-              '/session/status': {'get': 'session.status'}, '/project/current': {'get': 'project.current'}}
-    spec = {'paths': {route: {method: {'operationId': op} for method, op in methods.items()}
-                      for route, methods in routes.items()}}
-    monkeypatch.setattr(api, 'request', lambda method, path: health if path == '/global/health' else spec)
+    replies = {'/global/health': health, '/session/status': {}}
+    monkeypatch.setattr(api, 'request', lambda method, path: replies[path])
     api.verify()
+    replies['/session/status'] = []
+    with pytest.raises(Unverifiable, match='会话状态'):
+        api.verify()
     health['healthy'] = False
     with pytest.raises(Unverifiable, match='健康'):
         api.verify()
+
+
+@pytest.mark.parametrize('action', ['ready', 'cancel', 'deadline'])
+def test_first_project_request_waits_once_and_honours_stop_or_deadline(monkeypatch, action):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Event, Thread
+    import time
+    from ecra.review_opencode_sessions import API, Unavailable
+
+    received, release = Event(), Event()
+    paths = []
+    stop = ReviewStop()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            paths.append(self.path)
+            received.set()
+            release.wait(8)
+            try:
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', '2')
+                self.end_headers()
+                self.wfile.write(b'{}')
+            except OSError:
+                pass  # The test deliberately closes a cancelled connection.
+
+    def signal():
+        if received.wait(8):
+            time.sleep(.2)
+            if action == 'cancel':
+                stop.cancelled.set()
+            if action == 'ready':
+                release.set()
+
+    monkeypatch.setattr('ecra.review_opencode_sessions.REQUEST_TIMEOUT', .1)
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={'poll_interval': .02})
+        signaler = Thread(target=signal)
+        thread.start()
+        signaler.start()
+        try:
+            api = API(server.server_port, 'isolated-test', stop=stop)
+            deadline = time.monotonic() + (.5 if action == 'deadline' else 8)
+            if action == 'ready':
+                assert api.request('GET', '/session/status', deadline=deadline) == {}
+            else:
+                with pytest.raises(KeyboardInterrupt if action == 'cancel' else Unavailable):
+                    api.request('GET', '/session/status', deadline=deadline)
+            assert paths == ['/session/status']
+        finally:
+            release.set()
+            server.shutdown()
+            thread.join()
+            signaler.join()
 
 
 def test_review_only_change_preserves_old_receipt_identity():

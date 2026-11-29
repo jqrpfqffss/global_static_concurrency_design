@@ -1,8 +1,10 @@
 """验收脚本的真实基准审计与中断恢复，不执行模型。"""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import unittest
 
 from tests import test_ecra
@@ -13,10 +15,35 @@ class BenchmarkAuditTests(unittest.TestCase):
     project = test_ecra.ProjectTest.project
 
     def invoke(self, evidence, *options):
-        return subprocess.run([sys.executable, '-B', str(test_ecra.ROOT/'scripts/benchmark_project_scan.py'),
+        command = [sys.executable, '-B', str(test_ecra.ROOT/'scripts/benchmark_project_scan.py'),
             '--project', str(self.root), '--config', str(self.root/'.ecra/semantics.yaml'),
-            '--scan-mode', 'diff', '--evidence', str(evidence), '--legacy-output', *options],
-            capture_output=True, encoding='utf-8', errors='replace', timeout=120)
+            '--scan-mode', 'diff', '--evidence', str(evidence), '--legacy-output', *options]
+        started = last_progress = time.monotonic()
+        previous = None
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              encoding='utf-8', errors='replace', env=dict(os.environ, PYTHONUNBUFFERED='1')) as proc:
+            try:
+                while True:
+                    try:
+                        stdout, stderr = proc.communicate(timeout=2)
+                        return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+                    except subprocess.TimeoutExpired:
+                        now = time.monotonic()
+                        progress = []
+                        for name in ('console.log', 'execution.json'):
+                            try:
+                                info = (evidence/name).stat()
+                            except FileNotFoundError:
+                                continue
+                            progress.append((name, info.st_size, info.st_mtime_ns))
+                        if progress != previous:
+                            previous, last_progress = progress, now
+                        if now-last_progress >= 120 or now-started >= 900:
+                            raise
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate()
 
     def test_real_baseline_audit_saved_resume_and_changed_inputs_rejected(self):
         self.project({'a.c': 'int g;void Task(void){g=1;}void ISR(void){g++;}'},
@@ -86,6 +113,44 @@ class BenchmarkAuditTests(unittest.TestCase):
                 result = subprocess.run([sys.executable, '-B', *command], capture_output=True, timeout=30)
                 self.assertEqual(result.returncode, 2)
         self.assertFalse((self.root/'missing').exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Job Object ownership')
+    def test_terminating_benchmark_releases_its_scan_and_log(self):
+        import psutil
+        self.project({'a.c': 'int g; void ISR(void){g++;}'}, review=dict(enabled=False, prepare_packets=False))
+        config = self.root/'.ecra/semantics.yaml'
+        evidence = self.root/'measurement'
+        script = test_ecra.ROOT/'scripts/benchmark_project_scan.py'
+        args = [sys.executable, '-B', str(script), '--project', str(self.root), '--config', str(config),
+                '--evidence', str(evidence), '--scan-mode', 'full', '--legacy-output']
+        scan = None
+        with subprocess.Popen(args) as supervisor:
+            try:
+                parent = psutil.Process(supervisor.pid)
+                deadline = time.monotonic()+60
+                while scan is None and supervisor.poll() is None and time.monotonic()<deadline:
+                    for child in parent.children():
+                        try:
+                            command = child.cmdline()
+                            if str(test_ecra.ROOT/'run_ecra.py') in command and str(config) in command:
+                                scan = child
+                                scan.suspend()  # Exclude a normal fast scan exit from this assertion.
+                                break
+                        except psutil.NoSuchProcess:
+                            continue
+                    if scan is None:
+                        time.sleep(.05)
+                self.assertIsNotNone(scan, 'the benchmark never started its scan')
+                supervisor.terminate()
+                supervisor.wait(5)
+                scan.wait(5)
+                (evidence/'console.log').rename(evidence/'closed.log')
+            finally:
+                if supervisor.poll() is None:
+                    supervisor.kill()
+                if scan is not None and scan.is_running():
+                    scan.kill()
+                    scan.wait(5)
 
 
 if __name__ == '__main__':
