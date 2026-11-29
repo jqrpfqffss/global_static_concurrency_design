@@ -6,16 +6,25 @@ const source=ref(''),project=ref(''),plan=ref<any>(null),job=ref<any>(null),hist
 const error=ref(''),checking=ref(false),busy=ref(false)
 const allowDegraded=ref(false)
 let timer:ReturnType<typeof setTimeout>|undefined
+let historyRequest=0
+let requestedOffset=0
 const phases:Record<string,string>={PREPARING:'核对来源',COPYING:'捕获与校验旧文件',CONVERTING:'转换完整事实与报告',VALIDATING:'校验证据与关系',COMPLETE:'迁移完成',FAILED:'迁移失败',RUNNING:'迁移执行中',INTERRUPTED:'上次迁移已中断'}
 const title=(s:string)=>phases[s]||s
-async function refresh(offset=0){try{history.value=await api('/migrations?offset='+offset)}catch(e:any){error.value=e.message}}
+async function refresh(offset=0){
+  const request=++historyRequest
+  requestedOffset=offset
+  try{
+    const page=await api('/migrations?offset='+offset)
+    if(request===historyRequest){history.value=page;return page}
+  }catch(e:any){if(request===historyRequest)error.value=e.message}
+}
 async function inspect(){checking.value=true;error.value='';plan.value=null;try{plan.value=await api('/migrations/preview','POST',{source:source.value,project_root:project.value,allow_degraded:allowDegraded.value})}catch(e:any){error.value=e.message}finally{checking.value=false}}
 async function poll(){
   try{
     if(!job.value)return
     job.value=await api('/migrations/'+job.value.id)
     if(job.value.state==='RUNNING'){busy.value=true;timer=setTimeout(poll,1000)}
-    else{busy.value=false;await refresh();if(job.value.state==='COMPLETE')emit('completed');if(job.value.error)error.value=job.value.error}
+    else{busy.value=false;await refresh(requestedOffset);if(job.value.state==='COMPLETE')emit('completed');if(job.value.error)error.value=job.value.error}
   }catch(e:any){error.value=e.message;busy.value=false}
 }
 async function start(){
@@ -25,8 +34,8 @@ async function start(){
 }
 async function view(item:any){clearTimeout(timer);job.value=item;error.value='';await poll()}
 watch([source,project,allowDegraded],()=>plan.value=null)
-onMounted(async()=>{try{await refresh();const live=history.value.items.find((item:any)=>item.state==='RUNNING');if(live)await view(live)}catch(e:any){error.value=e.message}})
-onUnmounted(()=>clearTimeout(timer))
+onMounted(async()=>{try{const first=await refresh();const live=first?.items.find((item:any)=>item.state==='RUNNING');if(live)await view(live)}catch(e:any){error.value=e.message}})
+onUnmounted(()=>{++historyRequest;clearTimeout(timer)})
 </script>
 <template>
   <section class="panel" aria-label="旧结果只读迁移">
