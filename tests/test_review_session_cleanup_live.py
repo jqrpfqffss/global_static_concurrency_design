@@ -159,6 +159,13 @@ def studio_api(data):
             thread.join(timeout=10)
 
 
+def read_session_state(api, route, *, allow_missing=False):
+    # Use the actual maintenance operation budget on a cold vendor workspace,
+    # just as the production ownership check does. Send each request once.
+    return api.request('GET', route, allow_missing=allow_missing,
+                       deadline=time.monotonic() + api.operation_timeout)
+
+
 @unittest.skipUnless(os.getenv('ECRA_TEST_OPENCODE_EXE'), 'opt in with ECRA_TEST_OPENCODE_EXE=absolute executable')
 class RealOpenCodeCleanupTest(unittest.TestCase):
     def test_real_opencode_live_disk_and_studio(self):
@@ -279,10 +286,10 @@ class RealOpenCodeCleanupTest(unittest.TestCase):
                 self.assertIsNotNone(manual_id, raw)
                 with maintenance.server() as api:
                     other_id = create_manual(api, case.root, 'Other task fixture session')
-                    other = api.request('GET', '/session/'+other_id)
-                    original = api.request('GET', '/session/'+manual_id)
+                    other = read_session_state(api, '/session/'+other_id)
+                    original = read_session_state(api, '/session/'+manual_id)
                     history_route = '/session/'+manual_id+'/message'
-                    history = api.request('GET', history_route)
+                    history = read_session_state(api, history_route)
                     self.assertIn(HISTORICAL_ANSWER, json.dumps(history))
                     log = io.StringIO()
                     with patch.object(API, 'request', observe_request), patch.object(Maintenance, 'cli', observe_cli), \
@@ -315,9 +322,9 @@ class RealOpenCodeCleanupTest(unittest.TestCase):
                         else:
                             result = run_canonical(case.root, case.config, scan_id=out.name)
                     self.assertIn(result, (0, 1, 2), log.getvalue())
-                    self.assertEqual(api.request('GET', '/session/'+manual_id), original)
-                    self.assertEqual(api.request('GET', history_route), history)
-                    self.assertEqual(api.request('GET', '/session/'+other_id), other)
+                    self.assertEqual(read_session_state(api, '/session/'+manual_id), original)
+                    self.assertEqual(read_session_state(api, history_route), history)
+                    self.assertEqual(read_session_state(api, '/session/'+other_id), other)
 
         rows = runtime(out)['reviews']
         self.assertEqual(len(rows), len(names), log.getvalue())
@@ -354,7 +361,7 @@ class RealOpenCodeCleanupTest(unittest.TestCase):
             self.assertLessEqual({path.name for path in manual_db.parent.iterdir()}, expected_files)
             with opencode.maintenance(manual_db, workdir=case.base, shared=True) as maintenance, maintenance.server() as api:
                 for sid in archived_ids:
-                    info = api.request('GET', '/session/'+sid, allow_missing=True)
+                    info = read_session_state(api, '/session/'+sid, allow_missing=True)
                     if cleanup:
                         self.assertIsNone(info)
                     else:
@@ -369,7 +376,7 @@ class RealOpenCodeCleanupTest(unittest.TestCase):
             self.assertEqual(len(databases), 1)
             with opencode.maintenance(databases[0], workdir=case.base) as maintenance, maintenance.server() as api:
                 for sid in archived_ids:
-                    self.assertEqual(api.request('GET', '/session/'+sid)['id'], sid)
+                    self.assertEqual(read_session_state(api, '/session/'+sid)['id'], sid)
             before = after = storage_bytes(databases[0])
 
         with studio_api(case.data) as studio:
