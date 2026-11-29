@@ -6,9 +6,68 @@ import tempfile
 import unittest
 import zipfile
 
+import pytest
+
 from ecra.human_reviews import ReviewStore
 from ecra.report_package import export_report, import_report, export_delta, import_delta
 from ecra.scan_store import publish_scan, EvidenceProvider
+
+
+@pytest.fixture
+def explicit_export(tmp_path, monkeypatch):
+    from ecra import workspace
+    engine = tmp_path / '工具目录'
+    engine.mkdir()
+    monkeypatch.setattr(workspace, 'TOOL_ROOT', engine)
+    data = engine / 'workspace' / 'data-roots' / '选择工程'
+    monkeypatch.setenv('ECRA_DATA_ROOT', str(data))
+    scan = data / 'scans' / 'explicit-output'
+    publish_scan(scan/'scan.db', {'variables': [{'symbol_id': 's', 'name': 'counter',
+                 'static_classification': 'UNKNOWN'}]}, {'findings': []},
+                 scan_id=scan.name, project_id='export-fixture')
+    provider = EvidenceProvider(scan/'scan.db')
+    reviews = ReviewStore(scan/'reviews.db', provider.metadata())
+    event = reviews.append('s', provider.fingerprint('s'), decision='NEED_MORE_EVIDENCE',
+                           reviewer='导出测试', comment='保留来源')
+    return scan, event, tmp_path / '另选的中文 位置', engine
+
+
+def test_explicit_report_and_delta_destinations_roundtrip(explicit_export):
+    scan, event, output, engine = explicit_export
+    initial = (scan/'scan.db').read_bytes()
+    report = output/'完整.ecra-report'
+    delta = output/'人工.ecra-review-delta'
+    export_report(scan, report)
+    other = output/'其他文件.txt'
+    other.write_bytes(b'unrelated')
+    export_delta(scan, delta)
+    receiver = engine/'workspace/data-roots/receive'
+    assert import_report(report, receiver)['integrity_verified']
+    restored = receiver/'scans'/scan.name
+    assert import_delta(delta, restored)['imported_events'] == 0
+    provider = EvidenceProvider(restored/'scan.db')
+    assert ReviewStore(restored/'reviews.db', provider.metadata()).history()[0]['event_id'] == event['event_id']
+    assert (scan/'scan.db').read_bytes() == initial
+    assert other.read_bytes() == b'unrelated'
+    assert set(output.iterdir()) == {report, delta, other}
+
+
+@pytest.mark.parametrize(('producer', 'filename'), [(export_report, '结果.ecra-report'),
+                                                    (export_delta, '人工.ecra-review-delta')])
+def test_exclusive_export_preserves_concurrent_winner(explicit_export, producer, filename):
+    scan, _, output, _ = explicit_export
+    target = output/filename
+    def concurrent_writer(update):
+        if update.get('stage') == 'PUBLISH':
+            with target.open('xb') as stream:
+                stream.write(b'concurrent winner')
+    with pytest.raises(FileExistsError, match=filename):
+        producer(scan, target, progress=concurrent_writer)
+    with pytest.raises(FileExistsError, match=filename):
+        producer(scan, target)
+    assert target.read_bytes() == b'concurrent winner' and list(output.iterdir()) == [target]
+    from ecra.workspace import control_path
+    assert not list(control_path('report-exports').iterdir())
 
 
 class ReportPackageTests(unittest.TestCase):

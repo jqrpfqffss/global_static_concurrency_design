@@ -14,8 +14,9 @@ import zipfile
 
 from .human_reviews import ReviewStore
 from .diff_review import DiffReviewEvidence
+from .path_io import ordinary_path
 from .scan_store import EvidenceProvider, connect_readonly, schema_for_version, SUPPORTED_VERSIONS
-from .workspace import no_links
+from .workspace import control_path, no_links
 from .storage_activity import DataActivity, guarded_operation, scan_data_root
 
 IDENTITY = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z')
@@ -295,28 +296,60 @@ def _published_scan_hash(manifest, binding, version):
     return expected
 
 
+def _export_destination(value):
+    destination = Path(os.path.abspath(ordinary_path(value)))
+    if os.name == 'nt' and (str(destination).startswith(('\\\\.\\', '\\\\?\\')) or
+            any(':' in part or part.endswith(('.', ' ')) or Path(part).is_reserved()
+                for part in destination.parts[1:])):
+        raise ValueError(f'导出路径 {destination} 含设备名、数据流或无效文件名。请选择普通文件后重试。')
+    if os.path.lexists(destination):
+        raise FileExistsError(f'导出目标已存在：{destination}。请选择新的文件名。')
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise OSError(exc.errno, f'无法创建导出目录 {destination.parent}（{exc.strerror}）。请选择可写目录后重试。', destination.parent) from exc
+    return destination
+
+
 @contextmanager
-def _export_files(destination, prefix, scratch):
+def _export_files(destination, prefix, pending_name, scratch):
     if scratch is not None:
-        yield scratch.reserve
-    else:
-        with tempfile.TemporaryDirectory(prefix=prefix, dir=destination.parent) as folder:
-            yield Path(folder).joinpath
+        yield scratch.reserve, scratch.reserve(pending_name)
+        return
+    work = control_path('report-exports')
+    work.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as cleanup:
+        folder = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix=prefix, dir=work)))
+        publication = folder
+        if folder.stat().st_dev != destination.parent.stat().st_dev:
+            # Only the deliverable is staged on the selected volume. Keeping it
+            # there permits an exclusive, atomic final rename across drive letters.
+            publication = Path(cleanup.enter_context(tempfile.TemporaryDirectory(
+                prefix='.ecra-export-', dir=destination.parent)))
+        yield folder.joinpath, publication / pending_name
+
+
+def _publish_export(pending, destination):
+    try:
+        if os.name == 'nt':
+            os.rename(pending, destination)  # Windows refuses to replace an existing file.
+        else:
+            os.link(pending, destination)
+    except FileExistsError as exc:
+        raise FileExistsError(f'导出目标已存在：{destination}。请选择新的文件名。') from exc
+    except OSError as exc:
+        raise OSError(exc.errno, f'无法发布导出文件 {destination}（{exc.strerror}）。检查目录和可用空间后重试。', destination) from exc
 
 
 @guarded_operation(lambda args:scan_data_root(args['scan_directory']))
 def export_report(scan_directory, destination, *, compression='compact', progress=None, scratch=None):
     if not isinstance(compression,str) or compression not in {'compact','deflate'}:
         raise ValueError('完整包压缩只支持 compact（省空间）或 deflate（快速）')
-    from .workspace import managed_path
-    source, destination = no_links(scan_directory), managed_path(destination, label='结果包保存路径')
+    source, destination = no_links(scan_directory), _export_destination(destination)
     notify = progress or (lambda _: None)
-    if destination.exists():
-        raise FileExistsError('导出目标已存在，请另存新文件')
-    destination.parent.mkdir(parents=True, exist_ok=True)
     local_manifest = source/'manifest.json'
     local = json.loads(local_manifest.read_text(encoding='utf-8')) if local_manifest.is_file() else {}
-    with _export_files(destination, 'ecra export ', scratch) as stage_file, ExitStack() as static_lock:
+    with _export_files(destination, 'ecra export ', 'result.pending', scratch) as (stage_file, archive), ExitStack() as static_lock:
         notify(dict(stage='PREPARING', message='核对扫描归档与导出范围', completed=None, total=None, unit=None))
         locked = static_lock.enter_context(closing(connect_readonly(source/'scan.db')))
         locked.execute('BEGIN')
@@ -394,7 +427,6 @@ def export_report(scan_directory, destination, *, compression='compact', progres
         validate_event_archives(source, review_copy, progress=progress, package_files=files)
         from .review_archive import package_manual_exports
         package_manual_exports(source, review_copy, stage_file, files, manifest)
-        archive = stage_file('result.pending')
         def encode(compact):
             total=sum(path.stat().st_size for path in files.values()); completed=0
             notify(dict(stage='COMPRESS', message='打包并核对完整扫描数据' + ('（省空间模式）' if compact else '（快速模式）'), completed=0, total=total, unit='bytes'))
@@ -437,7 +469,7 @@ def export_report(scan_directory, destination, *, compression='compact', progres
         # Atomic and exclusive on NTFS/ext4. A process crash must not expose a
         # partially copied package at the final user-visible filename.
         notify(dict(stage='PUBLISH', message='发布完整结果包', completed=None, total=None, unit=None))
-        os.link(archive, destination)
+        _publish_export(archive, destination)
     return manifest
 
 
@@ -597,8 +629,7 @@ def import_report(package, data_root, *, max_bytes=128*1024**3, max_entries=1000
 
 @guarded_operation(lambda args:scan_data_root(args['scan_directory']))
 def export_delta(scan_directory, destination, *, progress=None, scratch=None):
-    from .workspace import managed_path
-    source, destination = no_links(scan_directory), managed_path(destination, label='人工确认增量保存路径')
+    source, destination = no_links(scan_directory), _export_destination(destination)
     provider = EvidenceProvider(source/'scan.db')
     binding = provider.validate(progress=progress)
     with closing(sqlite3.connect((source/'reviews.db').resolve().as_uri()+'?mode=ro',uri=True)) as conn:
@@ -611,19 +642,17 @@ def export_delta(scan_directory, destination, *, progress=None, scratch=None):
         if prior:
             payload['prior_decisions']=prior
     # Validate the same lineage that the receiving computer will require.
-    destination.parent.mkdir(parents=True, exist_ok=True)
     if progress:
         progress(dict(stage='REVIEWS', message='核对人工确认增量的事件和来源', completed=None, total=None, unit=None))
-    with _export_files(destination, 'ecra delta ', scratch) as stage_file:
+    with _export_files(destination, 'ecra delta ', 'delta.pending', scratch) as (stage_file, temp):
         check=ReviewStore(stage_file('reviews.db'),binding)
         with check.connection() as conn:
             copy_prior_rows(payload.get('prior_decisions',[]),conn,provider)
             check.merge(events,fingerprint_for=DiffReviewEvidence(source, provider, progress=progress).fingerprint,_connection=conn)
-        temp = stage_file('delta.pending')
         temp.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding='utf-8')
         if progress:
             progress(dict(stage='PUBLISH', message='发布已核对的人工确认增量', completed=None, total=None, unit=None))
-        os.link(temp, destination)
+        _publish_export(temp, destination)
     return dict(events=len(events), scan_id=binding['scan_id'])
 
 
