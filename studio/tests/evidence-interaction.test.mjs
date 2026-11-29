@@ -215,7 +215,7 @@ for (const remaining of [100, 0]) {
         return { total: remaining, offset, result_revision: '2:0:0', items: all.slice(0, remaining).slice(offset, offset + 50) }
       }
     }
-    const reader = componentFunctions('App.vue', ['listKey', 'listIdentity', 'loadList'], values)
+    const reader = componentFunctions('App.vue', ['listKey', 'listIdentity', 'pendingList', 'readList', 'loadList'], values)
     await reader.loadList()
     assert.deepEqual(offsets, [100, remaining ? 50 : 0])
     assert.equal(state.offset.value, remaining ? 50 : 0)
