@@ -151,6 +151,8 @@ try {
         '--no-index','--find-links',$wheelRoot,'--only-binary',':all:','--no-compile','--target',$sitePackages,
         '-r',(Join-Path $bundle 'requirements-studio.txt'))
     $null = Invoke-Checked 'Studio dependency consistency' $python @('-m','pip','check')
+    $null = Invoke-Checked 'Generate relocatable Windows wheel entry points' $python @('-B',
+        (Join-Path $PSScriptRoot 'scripts/prepare_portable_entrypoints.py'))
     $null = Invoke-Checked 'Install relocatable first-use configuration' $python @('-B','-c',
         'from pathlib import Path; import sys; from ecra.config import CMAKE_TEMPLATE; Path(sys.argv[1]).write_bytes(CMAKE_TEMPLATE.encode())',
         (Join-Path $configOut 'semantics.yaml'))

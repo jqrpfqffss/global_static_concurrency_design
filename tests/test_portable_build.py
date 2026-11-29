@@ -16,6 +16,44 @@ from ecra.portable import audit_executable, check_cache, default_alias_root, rea
 from ecra.workspace import WorkspaceResolver
 
 
+class WheelEntrypointTests(unittest.TestCase):
+    def test_recorded_entry_must_follow_its_interpreter_after_moving(self):
+        import base64
+        import hashlib
+        from importlib.metadata import Distribution
+        import zipfile
+        from scripts.validate_portable import verify_wheel_entrypoint
+
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = Path(temporary).resolve() / 'runtime'
+            interpreter = runtime / 'python.exe'
+            site = runtime / 'Lib/site-packages'
+            command = site / 'bin/command.exe'
+            info = site / 'command-1.dist-info'
+            command.parent.mkdir(parents=True)
+            info.mkdir()
+            interpreter.touch()
+            distribution = Distribution.at(info)
+
+            def write_recorded_launcher(line):
+                command.write_bytes(b'MZ' + b'#!' + line.encode('utf-8') + b'\n')
+                with zipfile.ZipFile(command, 'a') as entry:
+                    entry.writestr('__main__.py', 'pass')
+                raw = command.read_bytes()
+                digest = base64.urlsafe_b64encode(hashlib.sha256(raw).digest()).decode().rstrip('=')
+                (info / 'RECORD').write_text(f'bin/command.exe,sha256={digest},{len(raw)}\n', encoding='utf-8')
+
+            write_recorded_launcher(str(interpreter))
+            with self.assertRaisesRegex(ValueError, 'after a move'):
+                verify_wheel_entrypoint(command, interpreter, distribution)
+            relative = os.path.relpath(interpreter, command.parent)
+            write_recorded_launcher('<launcher_dir>\\' + relative)
+            verify_wheel_entrypoint(command, interpreter, distribution)
+            command.write_bytes(command.read_bytes() + b'changed')
+            with self.assertRaisesRegex(ValueError, 'RECORD differs'):
+                verify_wheel_entrypoint(command, interpreter, distribution)
+
+
 class AcceptanceProcessTests(unittest.TestCase):
     def setUp(self):
         from scripts.validate_portable import Acceptance

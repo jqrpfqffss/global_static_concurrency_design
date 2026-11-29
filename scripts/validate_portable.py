@@ -4,6 +4,7 @@ Runs with the bundled interpreter, stdlib only until dependency probes. Logs
 every command, return code and output. A failed check never publishes the ZIP.
 """
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -31,6 +32,26 @@ def file_hashes(bundle):
              for p in (top.rglob('*') if top.is_dir() else (top,)))
     return {p.relative_to(bundle).as_posix(): sha256(p) for p in sorted(files)
             if p.is_file() and p.name != 'FILES.sha256.json' and '__pycache__' not in p.parts}
+
+
+def verify_wheel_entrypoint(command, interpreter, distribution):
+    import zipfile
+
+    files = [f for f in distribution.files or () if f.locate() == command]
+    if len(files) != 1 or files[0].hash is None:
+        raise ValueError(f'Installed wheel RECORD does not identify {command}')
+    recorded = files[0]
+    data = command.read_bytes()
+    digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode('ascii').rstrip('=')
+    if (recorded.hash.mode, recorded.hash.value, recorded.size) != ('sha256', digest, len(data)):
+        raise ValueError(f'Installed wheel RECORD differs from {command}')
+    # distlib stores the interpreter line between the native stub and its ZIP.
+    with zipfile.ZipFile(command) as scripts:
+        start = scripts.getinfo('__main__.py').header_offset
+    line = data[:start].rsplit(b'#!', 1)[-1].rstrip(b'\r\n').decode('utf-8')
+    prefix = '<launcher_dir>\\'
+    if not line.startswith(prefix) or (command.parent / line[len(prefix):]).resolve() != interpreter:
+        raise ValueError(f'Windows launcher {command} must resolve its bundled interpreter after a move: {line}')
 
 
 def pe_imports(path):
@@ -262,6 +283,25 @@ print(json.dumps({'python':sys.version.split()[0], 'PyYAML':version('PyYAML'), '
         if any(result[k] != v for k, v in lock['dependencies'].items()):
             raise ValueError(f'Dependency version mismatch: {result}')
         self.report['versions'] = result
+        self.wheel_commands()
+
+    def wheel_commands(self):
+        from importlib.metadata import distribution
+        from importlib.util import find_spec
+
+        commands = self.python.parent / 'Lib/site-packages/bin'
+        fastapi_cli = find_spec('fastapi_cli') is not None
+        probes = (
+            ('idna', ['b\u00fccher.example'], 0, 'xn--bcher-kva.example'),
+            ('uvicorn', ['--version'], 0, 'uvicorn ' + distribution('uvicorn').version),
+            ('fastapi', ['--help'], 0 if fastapi_cli else 1, 'Usage' if fastapi_cli else 'fastapi[standard]'),
+        )
+        for name, arguments, code, expected in probes:
+            command = commands / (name + '.exe')
+            verify_wheel_entrypoint(command, self.python, distribution(name))
+            output = self.command('Windows wheel command ' + name, [command, *arguments], allowed=(code,))
+            if expected not in output:
+                raise ValueError(f'{command} did not produce the expected {name} response: {output}')
 
     def inspect_build(self, build, compiler, make):
         from ecra.portable import read_cache
