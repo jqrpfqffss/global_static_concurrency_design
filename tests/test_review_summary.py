@@ -91,6 +91,26 @@ class SummaryValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(SummaryValidationError, 'reason'):
             validate_summary(dict(good, reason='源码证明不存在并发风险。'), DEFAULTS)
 
+    def test_complete_unpunctuated_risk_clauses_preserve_the_providers_answer(self):
+        original = answer_for('LIKELY', variable='events')
+        prefix = '疑似并发风险：变量events在主循环和中断中均被读改写，'
+        for ending in ('可能导致数据丢失或状态不一致', '存在数据丢失与状态不一致风险'):
+            with self.subTest(ending=ending):
+                value = prefix + ending
+                patch = {'summary': value}
+                result = apply_summary_response(original, patch, DEFAULTS, 'events')
+                self.assertEqual(result, dict(original, summary=value))
+                self.assertEqual(patch, {'summary': value})
+                validate_summary(result, DEFAULTS, 'events')
+        for value in (prefix + '可能导致', prefix + '可能导致数据丢失或',
+                      prefix + '存在数据不一致风险但', prefix + '不存在并发风险',
+                      prefix + '第一句。第二句，存在数据不一致风险',
+                      prefix.replace('疑似并发风险', '已确认并发风险') + '存在数据不一致风险'):
+            with self.subTest(value=value), self.assertRaises(SummaryValidationError):
+                apply_summary_response(original, {'summary': value}, DEFAULTS, 'events')
+        with self.assertRaises(SummaryValidationError):
+            apply_summary_response(original, dict(original, status='CONFIRMED', summary=prefix + '存在数据不一致风险'), DEFAULTS, 'events')
+
     def test_legacy_precedence_disable_and_immutable_non_summary_fields(self):
         original = answer_for()
         original['explanation'] = dict(summary='历史摘要必须保留。')

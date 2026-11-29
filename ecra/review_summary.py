@@ -71,6 +71,15 @@ def _balanced(text):
     return not stack and quote is None and single % 2 == 0
 
 
+def _has_complete_risk_clause(text, status):
+    # Without a full stop, accept a complete final risk predicate only. A model
+    # can stop on a conjunction, identifier or unfinished second sentence.
+    if status not in {'CONFIRMED', 'LIKELY'} or re.search(r'[。！？\r\n]', text):
+        return False
+    clause = re.split(r'[，,；;：:]', text)[-1].strip()
+    return re.fullmatch(r'(?:存在.+风险|(?:可能|会|可)导致.*(?:丢失|不一致|冲突|损坏))', clause) is not None
+
+
 def summary_issues(answer, settings, variable_name=''):
     if not settings['enabled']:
         return []
@@ -85,8 +94,7 @@ def summary_issues(answer, settings, variable_name=''):
     if not _balanced(text):
         issues.append('summary 括号或引号不闭合')
     body = text.strip()
-    # A terminal full stop is a contract requirement, not a completeness proof.
-    if not re.search(r'[。！？][”’"\'»」』]*$', body):
+    if not re.search(r'[。！？][”’"\'»」』]*$', body) and not _has_complete_risk_clause(body, answer.get('status')):
         issues.append('summary 句尾不完整，须以中文句末标点结束')
     ending = re.sub(r'[。！？\s”’"\'»」』]+$', '', body)
     terminal = re.search(r'([A-Za-z_]\w*(?:(?:\.|->|::)[A-Za-z_]\w*)*)(?:\(\))?$', ending, re.ASCII)
