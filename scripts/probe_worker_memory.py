@@ -110,8 +110,8 @@ def main():
     budget=ProcessBudget(512*1024**2);process=controller=None
     try:
       with (args.evidence/'console.log').open('w',encoding='utf-8') as log:
-        process=OwnedProcess(command,cwd=args.engine,env=dict(os.environ),log=log)
-        budget.assign(process);process.resume()
+        process=OwnedProcess(command,cwd=args.engine,env=dict(os.environ),log=log, job=budget)
+        process.resume()
         while not (args.evidence/'worker-ready.json').is_file():
             if process.poll() is not None:raise RuntimeError('Probe failed before worker quota; inspect console.log')
             if time.monotonic()-begin>60:

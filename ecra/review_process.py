@@ -39,10 +39,9 @@ def owned_child_process(argv, *, cwd, env, stdout, stderr, stdin=None, stop=None
             from .studio.write_guard import OwnedProcess
             job = ProcessBudget(None)
             stack.callback(job.close)
-            proc = OwnedProcess(argv, cwd=cwd, env=env, log=stdout, stderr_log=stderr, stdin_log=stdin)
+            proc = OwnedProcess(argv, cwd=cwd, env=env, log=stdout, stderr_log=stderr, stdin_log=stdin, job=job)
             stack.callback(proc.close)
             try:
-                job.assign(proc)
                 if stop is not None:
                     stop.check()
                 proc.resume()

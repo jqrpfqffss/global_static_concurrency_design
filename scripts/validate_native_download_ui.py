@@ -26,8 +26,8 @@ def main():
     from ecra.report_package import import_report,import_delta,sha256
     from ecra.scan_store import EvidenceProvider
     from ecra.human_reviews import ReviewStore
-    from ecra.studio.process_budget import ProcessBudget
-    from ecra.studio.write_guard import OwnedProcess
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from verification_host import OwnedProcess, ProcessBudget
     work=studio_data_root(args.work);work.mkdir(parents=True,exist_ok=False)
     output=no_links(args.evidence);output.mkdir(parents=True,exist_ok=False)
     (work/'controller.py').write_bytes(Path(__file__).read_bytes())
@@ -56,7 +56,7 @@ def main():
         env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1',LOCALAPPDATA=str(work/'user'),PATH=str(windows/'System32')+os.pathsep+str(windows))
         command=[str(args.python),'-B','-X','utf8','-m','ecra.studio','--data-root',str(data),'--no-browser','--session-file',str(session)]
         result['command']=command;save();log=(work/'server.log').open('xb');budget=ProcessBudget(2*1024**3)
-        process=OwnedProcess(command,cwd=args.engine,env=env,log=log);budget.assign(process);process.resume()
+        process=OwnedProcess(command,cwd=args.engine,env=env,log=log, job=budget);process.resume()
         deadline=time.monotonic()+60
         while not session.is_file():
             if process.poll() is not None or time.monotonic()>deadline:raise RuntimeError('Real local service did not start; private log retained')

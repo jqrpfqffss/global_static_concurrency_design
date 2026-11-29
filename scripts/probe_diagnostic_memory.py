@@ -181,8 +181,8 @@ def main():
     budget=ProcessBudget(512*1024**2);child=controller=None
     try:
       with (args.evidence / 'console.log').open('w', encoding='utf-8') as log:
-        child=OwnedProcess(command,cwd=args.engine,env=os.environ.copy(),log=log)
-        budget.assign(child);child.resume()
+        child=OwnedProcess(command,cwd=args.engine,env=os.environ.copy(),log=log, job=budget)
+        child.resume()
         while not (args.evidence / 'ready.json').is_file():
             if child.poll() is not None:
                 raise RuntimeError('Child failed before test limit:\n' +

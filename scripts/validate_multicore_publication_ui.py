@@ -21,8 +21,8 @@ def main():
     from ecra.scan_store import EvidenceProvider
     from ecra.report_package import sha256,import_report
     from ecra.human_reviews import ReviewStore
-    from ecra.studio.process_budget import ProcessBudget
-    from ecra.studio.write_guard import OwnedProcess
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from verification_host import OwnedProcess, ProcessBudget
     case=json.loads((args.case/'acceptance.json').read_text('utf-8'));assert case['passed'] and case['all_inputs_unchanged']
     data=studio_data_root(args.case/'data');scan=no_links(case['publication']['scan_path'])
     assert scan.parent==data/'scans' and scan.is_dir()
@@ -52,8 +52,8 @@ def main():
     try:
         session=work/'session.json';log=(work/'server.log').open('xb');budget=ProcessBudget(2*1024**3)
         command=[str(args.python),'-B','-X','utf8','-m','ecra.studio','--data-root',str(data),'--no-browser','--session-file',str(session)]
-        process=OwnedProcess(command,cwd=args.engine,env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1',LOCALAPPDATA=str(work/'user')),log=log)
-        budget.assign(process);process.resume();deadline=time.monotonic()+90
+        process=OwnedProcess(command,cwd=args.engine,env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1',LOCALAPPDATA=str(work/'user')),log=log, job=budget)
+        process.resume();deadline=time.monotonic()+90
         while not session.is_file():
             if process.poll() is not None or time.monotonic()>deadline:raise RuntimeError('Private real Studio service startup failed; log retained')
             time.sleep(.1)

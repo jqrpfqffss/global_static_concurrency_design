@@ -57,7 +57,7 @@ def main():
         env=temporary_environment(work,dict(os.environ,PYTHONIOENCODING='utf-8'))
         env['SQLITE_TMPDIR']=env['TEMP']
         with (work/'dbstat.json').open('xb') as output:
-            process=OwnedProcess(command,cwd=work,env=env,log=output);budget.assign(process);process.resume()
+            process=OwnedProcess(command,cwd=work,env=env,log=output, job=budget);process.resume()
             while process.poll() is None:
                 sample=budget.sample()
                 for key in ['working_set_bytes','private_bytes','peak_job_commit_bytes']:

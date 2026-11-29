@@ -39,8 +39,8 @@ def main():
     from ecra.scan_store import EvidenceProvider,connect_readonly
     from ecra.report_package import sha256,IDENTITY
     from ecra.workspace import no_links,studio_data_root
-    from ecra.studio.process_budget import ProcessBudget
-    from ecra.studio.write_guard import OwnedProcess
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from verification_host import OwnedProcess, ProcessBudget
     assert IDENTITY.fullmatch(args.scan)
     data=studio_data_root(args.data_root);scan=no_links(data/'scans'/args.scan);provider=EvidenceProvider(scan/'scan.db')
     work=studio_data_root(args.work);work.mkdir(parents=True,exist_ok=False)
@@ -96,7 +96,7 @@ def main():
             command=[str(args.python),'-B','-X','utf8','-m','ecra.studio','--no-browser','--data-root',str(data),'--session-file',str(session)]
             result['runtime_kind']='EXPLICIT_SOURCE_ENGINE_NOT_PORTABLE'
         result['command']=command;save();log=(work/'launcher.log').open('xb');budget=ProcessBudget(2*1024**3)
-        process=OwnedProcess(command,cwd=args.engine if args.python else work,env=env,log=log);budget.assign(process);process.resume()
+        process=OwnedProcess(command,cwd=args.engine if args.python else work,env=env,log=log, job=budget);process.resume()
         def ready():
             if process.poll() is not None:raise RuntimeError('Actual Portable launcher exited; inspect private log')
             try:return json.loads(session.read_text('utf-8'))

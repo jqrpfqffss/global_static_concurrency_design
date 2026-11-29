@@ -17,8 +17,8 @@ def main():
  from ecra.report_package import import_report,export_report,sha256
  from ecra.scan_store import EvidenceProvider
  from ecra.human_reviews import ReviewStore
- from ecra.studio.process_budget import ProcessBudget
- from ecra.studio.write_guard import OwnedProcess
+ sys.path.insert(0, str(Path(__file__).resolve().parent))
+ from verification_host import OwnedProcess, ProcessBudget
  volume=json.loads(args.volume.read_text('utf-8-sig'));owned=no_links(volume['owned_root']);data=studio_data_root(volume['data_root'])
  capacity=volume['capacity_mib'] * 1024**2
  assert volume['filesystem']=='NTFS' and 256*1024**2<=capacity<=4096*1024**2
@@ -44,8 +44,8 @@ def main():
   before_events=store.history();static_before=sha256(scan/'scan.db');exports=data/'exports';exports.mkdir(exist_ok=True);old=exports/('f'*32+'.ecra-report');export_report(scan,old);old_sha=sha256(old)
   result.update(symbol_id=symbol,events_before=len(before_events),static_sha256_before=static_before,old_export_sha256=old_sha)
   session=data/'work/session.json';log=(work/'server.log').open('xb');budget=ProcessBudget(2*1024**3)
-  process=OwnedProcess([str(runtime),'-B','-X','utf8','-m','ecra.studio','--data-root',str(data),'--no-browser','--session-file',str(session)],cwd=engine,env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1'),log=log)
-  budget.assign(process);process.resume();deadline=time.monotonic()+60
+  process=OwnedProcess([str(runtime),'-B','-X','utf8','-m','ecra.studio','--data-root',str(data),'--no-browser','--session-file',str(session)],cwd=engine,env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1'),log=log, job=budget)
+  process.resume();deadline=time.monotonic()+60
   while not session.is_file():
    if process.poll() is not None or time.monotonic()>deadline:raise RuntimeError('Actual service did not start')
    time.sleep(.1)

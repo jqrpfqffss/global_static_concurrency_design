@@ -125,8 +125,8 @@ def main():
         return worker(source,work,args.mode,args.write_packet,args.verify_packet)
     if os.name!='nt' or not .25<=args.job_gib<=32:raise ValueError('需要实际Windows Job及0.25–32GiB预算')
     work.mkdir(exist_ok=False,parents=True)
-    from ecra.studio.process_budget import ProcessBudget
-    from ecra.studio.write_guard import OwnedProcess
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from verification_host import OwnedProcess, ProcessBudget
     from ecra.studio.resource_policy import temporary_environment
     from ecra.scan_diagnostics import memory
     from ecra.report_package import sha256
@@ -140,7 +140,7 @@ def main():
             if args.write_packet:command.append('--write-packet')
             if args.verify_packet:command.append('--verify-packet')
             command+=['--copies',str(args.copies)]
-            process=OwnedProcess(command,cwd=engine,env=temporary_environment(work,dict(os.environ,PYTHONPATH=str(engine),PYTHONHASHSEED='0',PYTHONDONTWRITEBYTECODE='1')),log=log);budget.assign(process);process.resume();state.update(pid=process.pid,command=command);save()
+            process=OwnedProcess(command,cwd=engine,env=temporary_environment(work,dict(os.environ,PYTHONPATH=str(engine),PYTHONHASHSEED='0',PYTHONDONTWRITEBYTECODE='1')),log=log, job=budget);process.resume();state.update(pid=process.pid,command=command);save()
             while process.poll() is None:
                 if (work/'stop').is_file():raise KeyboardInterrupt('观察器收到停止请求；仅关闭本次自有Job，保留原件')
                 sample=budget.sample()

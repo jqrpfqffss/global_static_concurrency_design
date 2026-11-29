@@ -29,8 +29,8 @@ def main():
     parser.add_argument('--allow-external-toolchain',action='store_true');args=parser.parse_args()
     if os.name!='nt':parser.error('Actual Windows launcher/Jobs/NTFS/Chrome required')
     sys.path.insert(0,str(args.engine))
-    from ecra.studio.process_budget import ProcessBudget
-    from ecra.studio.write_guard import OwnedProcess
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from verification_host import OwnedProcess, ProcessBudget
     from ecra.config import configured_project_root
     from ecra.report_package import sha256
     from ecra.scan_store import EvidenceProvider
@@ -70,7 +70,7 @@ def main():
         command=WindowsCommand(prefix+tail)
         command.windows_command_line=subprocess.list2cmdline(prefix)+' "'+subprocess.list2cmdline(tail)+'"'
         result['commands'].append(command);save();log=(work/('launcher-'+str(generation)+'.log')).open('xb');budget=ProcessBudget(2*1024**3)
-        process=OwnedProcess(command,cwd=work,env=env,log=log);budget.assign(process);process.resume()
+        process=OwnedProcess(command,cwd=work,env=env,log=log, job=budget);process.resume()
         def ready():
             if process.poll() is not None:raise RuntimeError('Actual launcher exited; inspect private launcher log')
             try:return json.loads(session.read_text('utf-8'))

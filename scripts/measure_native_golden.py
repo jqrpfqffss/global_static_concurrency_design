@@ -255,8 +255,8 @@ else:
         save()
         with (work/'console.log').open('wb') as log,(work/'resources.jsonl').open('w',encoding='utf-8') as samples:
             from ecra.studio.write_guard import OwnedProcess
-            process=OwnedProcess([sys.executable,'-X','utf8','-B','-c',code,str(engine),str(work/'start'),str(config),str(data),args.mode,str(args.inject_stop_before_merge),args.scan_id,args.profile_id,str(args.classification_diagnostics)],cwd=engine,env=env,log=log)
-            budget.assign(process);process.resume();result['pid']=process.pid;save();(work/'start').write_text('OWNED',encoding='ascii')
+            process=OwnedProcess([sys.executable,'-X','utf8','-B','-c',code,str(engine),str(work/'start'),str(config),str(data),args.mode,str(args.inject_stop_before_merge),args.scan_id,args.profile_id,str(args.classification_diagnostics)],cwd=engine,env=env,log=log, job=budget)
+            process.resume();result['pid']=process.pid;save();(work/'start').write_text('OWNED',encoding='ascii')
             last_disk=last_report=0;disk={}
             while process.poll() is None:
                 elapsed=time.monotonic()-started;sample=dict(seconds=elapsed,**budget.sample())

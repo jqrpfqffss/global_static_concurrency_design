@@ -73,8 +73,8 @@ raise SystemExit(0 if receipt['passed'] else 1)
     try:
         with (work/'child.log').open('wb') as log:
             process=GuardedProcess([sys.executable,'-B','-c',code,str(TOOL),str(source),str(args.config.resolve()),str(private)],
-                cwd=private,env=dict(os.environ,PYTHONIOENCODING='utf-8',TEMP=str(private),TMP=str(private),GIT_OPTIONAL_LOCKS='0'),log=log)
-            budget.assign(process);process.resume();exit_code=process.wait(timeout=180)
+                cwd=private,env=dict(os.environ,PYTHONIOENCODING='utf-8',TEMP=str(private),TMP=str(private),GIT_OPTIONAL_LOCKS='0'),log=log, job=budget)
+            process.resume();exit_code=process.wait(timeout=180)
         if (private/'compatibility.json').is_file():result.update(json.loads((private/'compatibility.json').read_text(encoding='utf-8')))
         result.update(exit_code=exit_code,resources=budget.sample(),source_unchanged=before=={p.relative_to(source).as_posix():sha256(p) for p in source.rglob('*') if p.is_file()})
         result['passed']=bool(result['passed'] and exit_code==0 and result['source_unchanged'])

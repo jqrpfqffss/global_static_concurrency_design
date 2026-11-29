@@ -128,12 +128,14 @@ def create_private_directory(path,*,source_root,workspace):
 
 
 class GuardedProcess:
-    """Starts suspended. Caller assigns its Job before explicitly resuming."""
-    def __init__(self,argv,*,cwd,env,log,_low_integrity=True,stderr_log=None,stdin_log=None):
+    """Start suspended, optionally joining the caller's Job during native creation."""
+    def __init__(self,argv,*,cwd,env,log,_low_integrity=True,stderr_log=None,stdin_log=None,job=None):
         import msvcrt
         self.api=api=Windows();self.args=list(map(str,argv));self._handle=None;self._thread=None;self.returncode=None
         executable=Path(self.args[0])
         if not executable.is_absolute() or not executable.is_file():raise ValueError('Use an existing absolute executable path')
+        if job is not None and not job.handle:
+            raise ValueError('无法启动子进程，所选 Windows Job 已关闭')
         token=api.low_token() if _low_integrity else None;duplicates=[];attributes=None;attributes_ready=False
         try:
             def duplicate(raw):
@@ -146,11 +148,18 @@ class GuardedProcess:
                 stdin=duplicate(msvcrt.get_osfhandle(stdin_log.fileno()))
             stdout=duplicate(msvcrt.get_osfhandle(log.fileno()))
             stderr=stdout if stderr_log is None else duplicate(msvcrt.get_osfhandle(stderr_log.fileno()))
-            size=ctypes.c_size_t();api.kernel.InitializeProcThreadAttributeList(None,1,0,ctypes.byref(size))
+            attribute_count = 2 if job is not None else 1
+            size=ctypes.c_size_t();api.kernel.InitializeProcThreadAttributeList(None,attribute_count,0,ctypes.byref(size))
             attributes=ctypes.create_string_buffer(size.value)
-            api.check(api.kernel.InitializeProcThreadAttributeList(attributes,1,0,ctypes.byref(size)));attributes_ready=True
+            api.check(api.kernel.InitializeProcThreadAttributeList(attributes,attribute_count,0,ctypes.byref(size)));attributes_ready=True
             handles=(w.HANDLE*len(duplicates))(*duplicates)
             api.check(api.kernel.UpdateProcThreadAttribute(attributes,0,0x20002,handles,ctypes.sizeof(handles),None,None))
+            if job is not None:
+                # PROC_THREAD_ATTRIBUTE_JOB_LIST is independent of the inherited
+                # stdio handle list. Only the supervisor retains the Job handle.
+                jobs = (w.HANDLE * 1)(job.handle)
+                api.check(api.kernel.UpdateProcThreadAttribute(attributes, 0, 0x2000D, jobs,
+                                                               ctypes.sizeof(jobs), None, None))
             startup=StartupEx();startup.startup.cb=ctypes.sizeof(StartupEx);startup.attributes=ctypes.addressof(attributes)
             startup.startup.flags=0x100|1;startup.startup.show=0
             startup.startup.stdin=stdin;startup.startup.stdout=stdout;startup.startup.stderr=stderr
@@ -192,10 +201,6 @@ class GuardedProcess:
 
 
 class OwnedProcess(GuardedProcess):
-    """Ordinary-integrity process suspended before any launcher can fork.
-
-    Caller must assign its Job then resume. This provides ownership only;
-    it never labels private directories or establishes source write protection.
-    """
-    def __init__(self,argv,*,cwd,env,log,stderr_log=None,stdin_log=None):
-        super().__init__(argv,cwd=cwd,env=env,log=log,_low_integrity=False,stderr_log=stderr_log,stdin_log=stdin_log)
+    """Ordinary-integrity suspended process with optional creation-time Job ownership."""
+    def __init__(self,argv,*,cwd,env,log,stderr_log=None,stdin_log=None,job=None):
+        super().__init__(argv,cwd=cwd,env=env,log=log,_low_integrity=False,stderr_log=stderr_log,stdin_log=stdin_log,job=job)

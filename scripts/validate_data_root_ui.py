@@ -35,8 +35,8 @@ def main():
     args=p.parse_args()
     if os.name!='nt':p.error('Actual Windows launcher and owned Job required')
     sys.path.insert(0,str(args.engine))
-    from ecra.studio.process_budget import ProcessBudget
-    from ecra.studio.write_guard import OwnedProcess
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from verification_host import OwnedProcess, ProcessBudget
     from ecra.report_package import sha256,snapshot
     from ecra.scan_store import EvidenceProvider
     from ecra.workspace import no_links,studio_data_root
@@ -89,7 +89,7 @@ def main():
         if explicit is not None:command.extend(['--data-root',str(explicit)])
         r['commands'].append(command);save()
         log=(work/('launcher-'+str(generation)+'.log')).open('xb');budget=ProcessBudget(2*1024**3)
-        process=OwnedProcess(command,cwd=work,env=env,log=log);budget.assign(process);process.resume()
+        process=OwnedProcess(command,cwd=work,env=env,log=log, job=budget);process.resume()
         def ready_session():
             if process.poll() is not None:raise RuntimeError('Actual launcher exited; inspect private launcher log')
             try:return json.loads(session.read_text('utf-8'))

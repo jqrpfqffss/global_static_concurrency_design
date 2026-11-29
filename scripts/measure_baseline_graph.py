@@ -75,8 +75,8 @@ raise SystemExit(0 if unchanged else 1)
     try:
         with (work/'console.log').open('wb') as log,(work/'resources.jsonl').open('w',encoding='utf-8') as samples:
             from ecra.studio.write_guard import OwnedProcess
-            process=OwnedProcess([sys.executable,'-B','-X','utf8','-c',code,str(engine),str(work/'start'),str(execution),str(work)],cwd=engine,env=env,log=log)
-            budget.assign(process);process.resume();result['pid']=process.pid;(work/'start').write_text('OWNED',encoding='ascii')
+            process=OwnedProcess([sys.executable,'-B','-X','utf8','-c',code,str(engine),str(work/'start'),str(execution),str(work)],cwd=engine,env=env,log=log, job=budget)
+            process.resume();result['pid']=process.pid;(work/'start').write_text('OWNED',encoding='ascii')
             while process.poll() is None:
                 elapsed=time.monotonic()-start;sample=dict(seconds=elapsed,**budget.sample())
                 from ecra.scan_diagnostics import memory

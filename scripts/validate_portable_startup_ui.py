@@ -60,7 +60,7 @@ def main():
     log=(work/'launcher.log').open('xb')
     def passed(name):receipt['tests'].append(dict(name=name,status='PASS',related=['U01','G8']))
     try:
-        process=OwnedProcess(command,cwd=current,env=env,log=log);budget.assign(process);process.resume()
+        process=OwnedProcess(command,cwd=current,env=env,log=log, job=budget);process.resume()
         deadline=time.monotonic()+45
         while not session.exists():
             if process.poll() is not None or time.monotonic()>deadline:raise RuntimeError('ECRA.cmd did not start Studio; see launcher.log')

@@ -304,15 +304,10 @@ class TaskManager:
                         '--gate',str(folder/'start'), '--stop',str(folder/'stop'), '--result',str(folder/'worker-result.json')]
                     if resume_scope is not None:
                         args.extend(['--resume-scope', resume_scope])
-                    assigned = False
-
                     def release_process():
                         try:
                             if process.poll() is None:
-                                if assigned:
-                                    terminate_owned(process, budget)
-                                else:
-                                    process.terminate()
+                                terminate_owned(process, budget)
                                 process.wait(timeout=10)
                         finally:
                             if hasattr(process, 'close'):
@@ -320,12 +315,10 @@ class TaskManager:
 
                     if os.name=='nt':
                         from .write_guard import OwnedProcess
-                        process=OwnedProcess(args,cwd=tool,env=env,log=stream)
+                        process=OwnedProcess(args,cwd=tool,env=env,log=stream,job=budget)
                     else:
                         process=subprocess.Popen(args,cwd=tool,env=env,stdout=stream,stderr=subprocess.STDOUT)
                     ownership.callback(release_process)
-                    budget.assign(process)
-                    assigned = True
                     if os.name=='nt':
                         process.resume()
                     (folder/'start').write_text('OWNED',encoding='ascii')

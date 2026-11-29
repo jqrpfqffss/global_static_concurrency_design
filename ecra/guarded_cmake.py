@@ -184,9 +184,9 @@ class BuildExecutor:
         try:
             with (folder/'stdout.log').open('xb') as output, (folder/'stderr.log').open('xb') as error:
                 if trace is not None:pipe=_TracePipe(trace)
-                process = GuardedProcess(actual,cwd=cwd,env=child_env,log=output,stderr_log=error if pipe is None else pipe.writer)
+                process = GuardedProcess(actual,cwd=cwd,env=child_env,log=output,stderr_log=error if pipe is None else pipe.writer,job=budget)
                 if pipe is not None:pipe.writer.close()
-                budget.assign(process); process.resume()
+                process.resume()
                 while process.poll() is None:
                     self.watch.check()
                     if pipe is not None and pipe.error is not None:raise pipe.error

@@ -54,8 +54,8 @@ print(json.dumps(dict(passed=result['passed'],files=result['files'],reused=resul
             argv=[sys.executable,'-B','-X','utf8','-c',code,str(TOOL),str(work/'start'),str(execution),str(destination),str(work/'backup')]
             if args.resume_receipt:argv.append(str(no_links(args.resume_receipt)))
             from ecra.studio.write_guard import OwnedProcess
-            process=OwnedProcess(argv,cwd=TOOL,env=env,log=log)
-            budget.assign(process);process.resume();result['pid']=process.pid;(work/'start').write_text('OWNED',encoding='ascii')
+            process=OwnedProcess(argv,cwd=TOOL,env=env,log=log, job=budget)
+            process.resume();result['pid']=process.pid;(work/'start').write_text('OWNED',encoding='ascii')
             while process.poll() is None:
                 sample=dict(seconds=time.monotonic()-started,**budget.sample())
                 system=memory();sample.update({k:v for k,v in system.items() if k.startswith('system_')})

@@ -7,13 +7,103 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
+from ecra.review_process import owned_child_process
 from ecra.studio.process_budget import ProcessBudget
 from ecra.studio.write_guard import OwnedProcess
 
 
 @unittest.skipUnless(os.name=='nt','Actual Windows Job and venv redirector required')
 class OwnedProcessTests(unittest.TestCase):
+    def test_review_and_benchmark_child_belongs_to_job_before_constructor_returns(self):
+        budget = ProcessBudget(None)
+        native_init = OwnedProcess.__init__
+        membership = []
+
+        def observe(process, *args, **kwargs):
+            native_init(process, *args, **kwargs)
+            membership.append(budget.contains(process.pid))
+
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                path = root/'console.log'
+                with (path.open('wb') as log,
+                      patch('ecra.studio.process_budget.ProcessBudget', return_value=budget),
+                      patch.object(OwnedProcess, '__init__', observe),
+                      owned_child_process([sys.executable, '-B', '-c', 'print("worker finished")'],
+                                          cwd=root, env=dict(os.environ), stdout=log, stderr=log) as process):
+                    self.assertEqual(process.wait(timeout=10), 0)
+                self.assertEqual(path.read_text().strip(), 'worker finished')
+                self.assertEqual(membership, [True])
+        finally:
+            budget.close()
+
+    def test_closing_nested_job_reaps_its_leaf_and_keeps_outer_sibling_running(self):
+        child_code = """import os, sys, time
+from pathlib import Path
+from ecra.studio.process_budget import ProcessBudget
+from ecra.studio.write_guard import OwnedProcess
+folder = Path(sys.argv[1])
+inner = ProcessBudget(128 * 1024**2)
+leaf = None
+try:
+    with (folder / 'leaf.log').open('wb') as log:
+        leaf = OwnedProcess([sys.executable, '-B', '-c', 'import sys, time; time.sleep(90); sys.exit(77)'],
+                            cwd=folder, env=dict(os.environ), log=log, job=inner)
+        assert inner.contains(leaf.pid)
+        leaf.resume()
+        (folder / 'pid.tmp').write_text(str(leaf.pid))
+        (folder / 'pid.tmp').replace(folder / 'leaf.pid')
+        deadline = time.monotonic() + 30
+        while not (folder / 'release').exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError('outer membership was not checked')
+            time.sleep(.02)
+        assert leaf.poll() is None
+        inner.close()
+        assert leaf.wait(timeout=10) != 77
+finally:
+    inner.close()
+    if leaf is not None:
+        leaf.close()
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            outer = ProcessBudget(256 * 1024**2)
+            repo = Path(__file__).resolve().parents[1]
+            environment = dict(os.environ, PYTHONPATH=str(repo))
+            children = []
+            try:
+                with (root / 'console.log').open('wb') as log:
+                    for code in (child_code, 'import sys, time; time.sleep(90); sys.exit(77)'):
+                        worker = OwnedProcess([sys.executable, '-B', '-c', code, str(root)],
+                                              cwd=root, env=environment, log=log, job=outer)
+                        children.append(worker)
+                        worker.resume()
+                    controller, sibling = children
+                    deadline = time.monotonic() + 30
+                    while not (root / 'leaf.pid').exists():
+                        if controller.poll() is not None or time.monotonic() >= deadline:
+                            self.fail((root / 'console.log').read_text(errors='replace'))
+                        time.sleep(.02)
+                    leaf_pid = int((root / 'leaf.pid').read_text())
+                    self.assertTrue(all(outer.contains(pid) for pid in (controller.pid, sibling.pid, leaf_pid)))
+                    (root / 'release').touch()
+                    self.assertEqual(controller.wait(timeout=15), 0, (root / 'console.log').read_text(errors='replace'))
+                    self.assertIsNone(sibling.poll())
+                    self.assertTrue(outer.contains(sibling.pid))
+                    outer.close()
+                    self.assertNotEqual(sibling.wait(timeout=10), 77)
+            finally:
+                outer.close()
+                for worker in children:
+                    try:
+                        worker.wait(timeout=10)
+                    finally:
+                        worker.close()
+
     def test_file_gate_does_not_retroactively_own_a_venv_child_created_before_job_assignment(self):
         # Reproduce only the launcher race, with a waiting child and no memory
         # stress. Never rerun the old uncontrolled exhaustion experiment.
@@ -72,9 +162,9 @@ value=subprocess.check_output([sys.executable,'-B','-c',sys.argv[2],str(root)],t
             try:
                 with (root/'console.log').open('wb') as log:
                     process=OwnedProcess([str(venv/'Scripts/python.exe'),'-B','-c',parent_code,str(root),child_code],
-                        cwd=root,env=dict(os.environ),log=log)
+                        cwd=root,env=dict(os.environ),log=log,job=budget)
                     self.assertIsNone(process.poll());self.assertFalse((root/'parent.json').exists())
-                    budget.assign(process);self.assertTrue(budget.contains(process.pid));process.resume()
+                    self.assertTrue(budget.contains(process.pid));process.resume()
                     deadline=time.monotonic()+15
                     while not (root/'descendant.json').exists():
                         if process.poll() is not None or time.monotonic()>deadline:self.fail((root/'console.log').read_text(errors='replace'))

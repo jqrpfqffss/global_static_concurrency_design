@@ -44,8 +44,9 @@ print(json.dumps(dict(integrity=integrity,results=results,read_source=(source/'m
             try:
                 with log.open('wb') as output:
                     process=GuardedProcess([sys.executable,'-B','-c',program,str(Path(__file__).resolve().parents[1]),str(source),str(private)],
-                        cwd=private,env=dict(os.environ,PYTHONIOENCODING='utf-8',TEMP=str(private),TMP=str(private)),log=output)
-                    budget.assign(process);process.resume();code=process.wait(timeout=30)
+                        cwd=private,env=dict(os.environ,PYTHONIOENCODING='utf-8',TEMP=str(private),TMP=str(private)),log=output,job=budget)
+                    self.assertTrue(budget.contains(process.pid))
+                    process.resume();code=process.wait(timeout=30)
                 text=log.read_text(encoding='utf-8');self.assertEqual(code,0,text)
                 result=json.loads(text)
                 self.assertEqual(result['integrity'],0x1000)

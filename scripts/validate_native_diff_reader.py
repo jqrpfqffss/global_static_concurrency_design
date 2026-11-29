@@ -85,9 +85,9 @@ def main():
     from ecra.common import write_json
     from ecra.report_package import sha256
     from ecra.scan_diagnostics import memory
-    from ecra.studio.process_budget import ProcessBudget
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from verification_host import OwnedProcess, ProcessBudget
     from ecra.studio.resource_policy import temporary_environment
-    from ecra.studio.write_guard import OwnedProcess
     from ecra.workspace import no_links, studio_data_root
     from scripts.native_metrics import directory_size, PagingRates
     args.source = no_links(args.source); args.work = studio_data_root(args.work)
@@ -118,8 +118,8 @@ def main():
             if args.baseline_summary is not None: command += ['--baseline-summary', str(args.baseline_summary)]
             process = OwnedProcess(command, cwd=args.engine, log=log,
                 env=temporary_environment(args.work, dict(os.environ, PYTHONPATH=str(args.engine),
-                    PYTHONHASHSEED='0', PYTHONDONTWRITEBYTECODE='1')))
-            budget.assign(process); process.resume(); state.update(pid=process.pid, command=command); save()
+                    PYTHONHASHSEED='0', PYTHONDONTWRITEBYTECODE='1')), job=budget)
+            process.resume(); state.update(pid=process.pid, command=command); save()
             while process.poll() is None:
                 if (args.work/'stop').is_file():
                     raise KeyboardInterrupt('收到显式停止请求；只停止本次自有Job')

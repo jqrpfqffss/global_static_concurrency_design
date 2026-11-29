@@ -13,8 +13,8 @@ from uuid import uuid4
 def run(engine, evidence):
     from playwright.sync_api import sync_playwright, expect
     sys.path.insert(0, str(engine))
-    from ecra.studio.process_budget import ProcessBudget
-    from ecra.studio.write_guard import OwnedProcess
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from verification_host import OwnedProcess, ProcessBudget
     from ecra.opencode_command import WindowsCommand
     evidence.mkdir(parents=True, exist_ok=False)
     logdir = evidence / 'logs'
@@ -30,11 +30,10 @@ def run(engine, evidence):
         args = WindowsCommand(cmd + tail)
         args.windows_command_line = subprocess.list2cmdline(cmd) + ' "' + subprocess.list2cmdline(tail) + '"'
         output = stack.enter_context((logdir/(label+'.log')).open('wb'))
-        child = OwnedProcess(args, env=env, cwd=evidence, log=output)
-        stack.callback(child.close)
         budget=ProcessBudget(768*1024**2)
         stack.callback(budget.close)
-        budget.assign(child)
+        child = OwnedProcess(args, env=env, cwd=evidence, log=output, job=budget)
+        stack.callback(child.close)
         child.resume()
         return child, session
     def ready(child, session):

@@ -47,8 +47,8 @@ for name,engine in [('writer8MiB',no_links(args.before_engine)),('writer64MiB',n
  try:
   with (folder/'console.log').open('xb') as log:
    command=[sys.executable,'-B','-X','utf8',str(work/'observer.py'),str(engine),str(source),str(folder)]
-   process=OwnedProcess(command,cwd=engine,env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1',PYTHONHASHSEED='0'),log=log)
-   budget.assign(process);process.resume();peak=0
+   process=OwnedProcess(command,cwd=engine,env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1',PYTHONHASHSEED='0'),log=log, job=budget)
+   process.resume();peak=0
    while process.poll() is None:
     sample=budget.sample();peak=max(peak,sample.get('peak_job_commit_bytes',0));time.sleep(.1)
    process.wait(30);sample=budget.sample();peak=max(peak,sample.get('peak_job_commit_bytes',0));assert process.returncode==0

@@ -73,8 +73,8 @@ def main():
     if any(path.is_file() and path.stat().st_size for path in source.glob('*-wal')):
         raise ValueError('原扫描仍有WAL，请先封存原写入者，不能在此观察器中改写原库')
     work.mkdir(parents=True,exist_ok=False)
-    from ecra.studio.process_budget import ProcessBudget
-    from ecra.studio.write_guard import OwnedProcess
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from verification_host import OwnedProcess, ProcessBudget
     from ecra.studio.resource_policy import temporary_environment
     from ecra.report_package import sha256
     manifest=engine.with_name(engine.name+'.sha256.json')
@@ -86,7 +86,7 @@ def main():
         with (work/'console.log').open('xb') as log,(work/'resources.jsonl').open('x',encoding='utf-8') as samples:
             command=[sys.executable,'-B','-X','utf8',str(Path(__file__).resolve()),'--worker','--engine',str(engine),'--source',str(source),'--work',str(work)]
             env=temporary_environment(work,dict(os.environ,PYTHONDONTWRITEBYTECODE='1',PYTHONHASHSEED='0',PYTHONPATH=str(engine)))
-            process=OwnedProcess(command,cwd=engine,env=env,log=log);budget.assign(process);process.resume()
+            process=OwnedProcess(command,cwd=engine,env=env,log=log, job=budget);process.resume()
             state.update(pid=process.pid,command=command);save()
             while process.poll() is None:
                 sample=budget.sample()
