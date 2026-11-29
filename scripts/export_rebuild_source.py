@@ -18,6 +18,7 @@ def included(name):
         return True
     if parts[0]=='docs':
         return (len(parts)==2 and name.endswith(('.md','.txt')) or
+                len(parts)==3 and parts[1]=='fixes' and name.endswith('.md') or
                 parts[1]=='assets' or parts[1]=='rearchitecture' and name.endswith(('.md','.txt')) and
                 (len(parts)==3 or len(parts)==4 and parts[2]=='ui'))
     return False

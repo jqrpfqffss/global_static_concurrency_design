@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 TOOL=Path(__file__).resolve().parents[1]
@@ -39,6 +40,8 @@ def main():
     parser.add_argument('--work',type=Path,required=True)
     parser.add_argument('--mode',choices=['legacy','canonical','canonical-published'],required=True)
     parser.add_argument('--limit-gib',type=int,required=True)
+    parser.add_argument('--reserve-free-mib',type=int,default=0,
+                        help='Optional free space to preserve on the output volume during this measurement')
     parser.add_argument('--scan-id',default='native-golden',help='Explicit canonical output identity; original default unchanged')
     parser.add_argument('--profile-id',default='same-golden-input')
     parser.add_argument('--reuse-tu-cache-from',type=Path,help='Explicit failed same-engine native attempt; replay preprocessing and verify every TU cache, not fresh extraction timing')
@@ -46,6 +49,7 @@ def main():
     parser.add_argument('--inject-stop-before-merge',action='store_true',help='Explicit diagnostic fault after real extraction; never a successful native benchmark')
     parser.add_argument('--classification-diagnostics',action='store_true',help='Observe classification cache sizes without changing engine inputs or results; diagnostic run, not an uninstrumented benchmark')
     args=parser.parse_args()
+    if args.reserve_free_mib<0:parser.error('--reserve-free-mib must be zero or positive')
     from ecra.report_package import IDENTITY
     if not IDENTITY.fullmatch(args.scan_id) or not IDENTITY.fullmatch(args.profile_id):parser.error('Scan/profile identity is invalid')
     if os.name!='nt':parser.error('This measurement requires real Windows Job accounting')
@@ -68,7 +72,10 @@ def main():
             raise ValueError('Published recovery requires identical engine/config/data root and an incomplete previous attempt')
         pid=previous.get('pid')
         if type(pid) is not int or pid<=0 or psutil.pid_exists(pid):raise ValueError('Previous worker is alive or cannot be proven exited; do not take over')
-        descriptor=no_links(previous_path/'output.json');old_out=no_links(json.loads(descriptor.read_text('utf-8'))['output'])
+        descriptor=no_links(previous_path/'output.json')
+        if not descriptor.is_file():
+            raise ValueError(f'上次测量 {previous_path} 在创建扫描输出之前已停止。请查看 execution.json，处理停止原因后使用新的扫描编号和空数据槽重跑。')
+        old_out=no_links(json.loads(descriptor.read_text('utf-8'))['output'])
         if old_out.parent!=data/'scans' or not (old_out/'storage.json').is_file():raise ValueError('Previous canonical output identity is missing or outside the data root')
         if (old_out/'manifest.json').exists():raise ValueError('Previous scan is already published; do not classify it as interrupted')
         if old_out.name==args.scan_id:raise ValueError('Recovery must publish a new scan ID; preserve the interrupted output')
@@ -76,7 +83,6 @@ def main():
         recovery=dict(previous_attempt=str(previous_path),previous_execution_sha256=sha256(previous_file),
             previous_descriptor_sha256=sha256(descriptor),previous_output=str(old_out),worker_proven_exited=pid,
             scope='Same-root formal cache revalidated by original preprocessing/content/engine/environment gates; restart global analysis, not arbitrary solver continuation; not cold extraction timing')
-    elif data.exists():raise FileExistsError('Use a fresh data root; never mix another scan into the measurement')
     # Current Portable releases reserve workspace/data-roots for isolated data.
     # The source tree and the data-roots directory itself remain off limits.
     from ecra.workspace import no_links
@@ -90,9 +96,24 @@ def main():
         raise ValueError('Measurement data cannot overlap the firmware input')
     if work==source or work.is_relative_to(source) or installation_file(work):
         raise ValueError('Observer evidence cannot enter firmware or the engine installation')
-    work.mkdir(parents=True,exist_ok=False)
+    if not recovery and data.exists() and (not data.is_dir() or any(data.iterdir())):
+        raise FileExistsError(f'冷启动测量的数据目录 {data} 已含文件，会影响缓存和空间基线。请在配置和 --data-root 中指定同一空目录；恢复现有测量可用 --resume-published-from。')
+    try:
+        work.mkdir(parents=True)
+    except FileExistsError:
+        if not work.is_dir():
+            raise NotADirectoryError(f'无法创建测量记录，{work} 是文件。请用 --work 选择可写目录重试。')
+        work=Path(tempfile.mkdtemp(prefix='ECRA-observation-',dir=work))
+    print(f'本次测量记录 {work}',flush=True)
     observer_source=Path(__file__).read_bytes();(work/'observer.py').write_bytes(observer_source)
-    data.mkdir(parents=True,exist_ok=bool(recovery))
+    data.mkdir(parents=True,exist_ok=True)
+    if not recovery:
+        # Two cold observers may both see an empty, pre-created slot. Only its owner may proceed.
+        marker=data/'.ecra-native-measurement'
+        with marker.open('x',encoding='utf8') as claim:
+            claim.write(args.scan_id+'\n')
+        if any(entry!=marker for entry in data.iterdir()):
+            raise FileExistsError(f'测量数据目录 {data} 同时收到其他写入。保留已有内容，请选择新的空数据槽重试。')
     cache_reuse=None
     if args.reuse_tu_cache_from:
         if args.mode!='canonical':raise ValueError('Cache recovery diagnostic is canonical only')
@@ -196,7 +217,7 @@ else:
     compile(code, '<owned-native-worker>', 'exec')
     result=dict(complete=False,scope=__doc__,mode=args.mode,engine=str(engine),config=str(config),
         config_sha256=sha256(config),data_root=str(data),safety_job_commit_limit_bytes=args.limit_gib*1024**3,
-        controlled_limit_experiment=True,physical_32GB='NOT_VERIFIED',
+        controlled_limit_experiment=True,physical_32GB='NOT_VERIFIED',requested_free_reserve_bytes=args.reserve_free_mib*1024**2,
         physical_disk_peak='SAMPLED_FILE_ALLOCATION_LOWER_BOUND_EXCLUDES_METADATA_ADS',
         system_paging_rate='PDH_HOST_WIDE_NOT_ATTRIBUTABLE_TO_ECRA',paging_samples_valid=0,
         canonical_scope=('Public run_canonical including final publication' if args.mode=='canonical-published' else
@@ -276,8 +297,13 @@ else:
                 if elapsed-last_report>=30:
                     save();last_report=elapsed;print(json.dumps(dict(seconds=round(elapsed),processes=sample['processes'],
                         tree_private_bytes=sample['private_bytes'],peak_job_commit_bytes=sample['peak_job_commit_bytes'],output_logical_bytes=disk['logical_bytes'])),flush=True)
-                if sample.get('system_physical_available_bytes',2**63)<4*1024**3 or sample['disk_free_bytes']<8*1024**3:
-                    result['safety_stop']='Host available RAM below 4GiB or output drive free below 8GiB';budget.close();break
+                if sample.get('system_physical_available_bytes',2**63)<4*1024**3:
+                    result['safety_stop']='Windows 可用物理内存低于 4 GiB，本次原生测量已停止。';budget.close();break
+                free=sample['disk_free_bytes']
+                if free==0 or free<result['requested_free_reserve_bytes']:
+                    result['safety_stop']=(f'原生测量写入 {data} 时，可用空间 {free} 字节，'
+                        f'要求保留 {result["requested_free_reserve_bytes"]} 字节。请更换可写数据槽或调整 --reserve-free-mib 后重试。')
+                    budget.close();break
                 time.sleep(.5)
             process.wait(timeout=30)
             final=budget.sample() if budget.handle else {}

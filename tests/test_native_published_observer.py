@@ -24,13 +24,41 @@ class NativePublishedObserverTests(unittest.TestCase):
             contexts=[dict(id='main',kind='MAIN',functions=['main'])],review=dict(enabled=False,prepare_packets=False)))
         self.before={p.name:sha256(p) for p in self.source.iterdir()}
 
-    def observe(self,*,evidence='evidence',scan_id='native-golden',resume=None,inject=False):
+    def observe(self,*,evidence='evidence',scan_id='native-golden',resume=None,inject=False,extra=()):
         command=[sys.executable,'-B',str(TOOL/'scripts/measure_native_golden.py'),'--engine',str(TOOL),'--config',str(self.config),
             '--data-root',str(self.data),'--work',str(self.work/evidence),'--mode','canonical-published','--limit-gib','2','--scan-id',scan_id]
         if resume:command+=['--resume-published-from',str(self.work/resume)]
         if inject:command.append('--inject-stop-before-merge')
+        command.extend(extra)
         return subprocess.run(command,cwd=TOOL,capture_output=True,text=True,encoding='utf-8',timeout=120,
             env=dict(os.environ,PYTHONIOENCODING='utf-8',PYTHONDONTWRITEBYTECODE='1',PYTHONHASHSEED='0',SOURCE_DATE_EPOCH='1793577600'))
+
+    def test_existing_evidence_and_empty_measurement_slot_publish_an_independent_scan(self):
+        self.data.mkdir()
+        evidence=self.work/'我的测量 记录'
+        evidence.mkdir()
+        keep=evidence/'旧材料.txt'
+        keep.write_bytes(b'preserved')
+        process=self.observe(evidence=evidence.name)
+        self.assertEqual(process.returncode,0,process.stderr+process.stdout)
+        receipt,=evidence.glob('ECRA-observation-*/execution.json')
+        data=read_json(receipt)
+        self.assertEqual(data['publication']['state'],'STATIC_VALIDATED')
+        self.assertEqual(data['requested_free_reserve_bytes'],0)
+        self.assertEqual(keep.read_bytes(),b'preserved')
+        self.assertEqual(EvidenceProvider(self.data/'scans/native-golden/scan.db').counts(),{'SAFE_PROVEN':1})
+
+    def test_explicit_disk_reserve_stops_only_owned_measurement(self):
+        import shutil
+        reserve=shutil.disk_usage(self.work).free//1024**2+2048
+        process=self.observe(extra=('--reserve-free-mib',str(reserve)))
+        self.assertNotEqual(process.returncode,0)
+        receipt=read_json(self.work/'evidence/execution.json')
+        self.assertFalse(receipt['complete'])
+        self.assertEqual(receipt['requested_free_reserve_bytes'],reserve*1024**2)
+        self.assertIn(str(self.data),receipt['safety_stop'])
+        self.assertFalse((self.data/'scans/native-golden/manifest.json').exists())
+        self.assertEqual(self.before,{p.name:sha256(p) for p in self.source.iterdir()})
 
     def test_actual_full_publication_manifest_native_authority_and_budget_release(self):
         process=self.observe();self.assertEqual(process.returncode,0,process.stderr+process.stdout)

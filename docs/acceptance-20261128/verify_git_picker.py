@@ -21,7 +21,7 @@ def main():
     args = parser.parse_args()
     engine, firmware, project, evidence, scripts = [getattr(args, k).resolve() for k in ('engine','firmware','project','evidence','scripts')]
     sys.path.insert(0,str(scripts))
-    from validate_release_workflow import studio
+    from validate_release_workflow import check_and_save_profile, studio
     evidence.mkdir(parents=True, exist_ok=False)
     shutil.copytree(firmware, project, ignore=shutil.ignore_patterns('.git','workspace'))
     git = engine/'tools/git/cmd/git.exe'
@@ -94,8 +94,7 @@ def main():
             text=input_('高级完整 YAML');cfg=yaml.safe_load(text.input_value())
             selected=cfg['analysis']['git_diff']
             assert selected['base_ref']=='refs/tags/accepted-base' and selected['current_ref']=='refs/heads/fixture/062' and not selected.get('include_uncommitted')
-            button('检查配置与工具路径').click();button('保存独立配置').click()
-            expect(page.locator('.activity')).to_have_count(0)
+            proof['profile_operation']=check_and_save_profile(page)
             y=next((data/'projects').glob('*/profiles/*.yaml'))
             assert yaml.safe_load(y.read_bytes())['analysis']['git_diff']==selected
             proof['profile']=str(y);proof['profile_sha256']=hashlib.sha256(y.read_bytes()).hexdigest()

@@ -207,3 +207,24 @@ Windows 的物理设备已重新查询。20 项目标复测在 C 盘的发行源
 |原限制|受阻场景|实际保护目标|调整方式|用户现在怎样操作|实测证据|
 |---|---|---|---|---|---|
 |教学报告的外部目录也必须是工具的活动数据根|默认命令、自选目录、保存到已有中文目录|内部复核状态隔离，原文件不被覆盖|隔离每次任务，结果单独导出，明确打印本次目录|使用默认命令或指定 --out；可在已有目录连续运行|I41 的两个真实运行和外部文件校验|
+
+## I43 两个 TU 的原生测量被固定磁盘余量终止
+
+原生性能测量在启动子进程后对所有固件强制保留 8 GiB。现场卷有 7,385,038,848 字节可用，两个 TU 仍在 1.94 秒内被终止。此次终止早于生成输出描述，原来的恢复入口随后只报文件缺失。修改源码辅助入口 `scripts/measure_native_golden.py`。默认以实际写入能力为准，显式 `--reserve-free-mib` 可以保留用户指定空间。保护进程内存的预算继续单独测量。提前中断时指出适用的重新测量步骤。[修复前的原生进程及剩余字节](<H:/ecra-accept-20261128/evidence/R15A-native-space-checked-before/receipt.json>)
+
+修复后在同一卷剩余 7,381,725,184 字节时运行 24.52 秒，读取到两个 PARSED TU 和唯一变量 shared 的 SAFE_PROVEN 分类。发布状态为 STATIC_VALIDATED，静态库及固件源字节均已核对。在非空记录目录中每次建立独立子目录。首次冷测接受新建或预建的空数据槽，用排他文件确定所有者。已有实质数据会改变缓存和磁盘测量基线，可使用另一空槽或按恢复入口继续原测量。11 个测试及 3 个子用例通过，包含显式保留量触发时保留原有文件并记录真实停止原因。[完整出版物及逐 TU 记录](<H:/ecra-accept-20261128/evidence/R15A-native-space-checked-verified/receipt.json>) · [原生测量回归](<H:/ecra-accept-20261128/evidence/r15-native-observer-regression.xml>)
+
+## I44 四个界面验收脚本以活动图标和固定等待代替业务完成条件
+
+真实固件工程保存后，界面会继续读取后台进度。Git 选择器、任务表单及覆盖详情的检查曾因 5 秒内还有活动图标而退出。旧归档第二次迁移在核验完 34 项前也触发了观察器的总时限。改用工程保存操作的响应和持久化的工程身份、目标路由及其已加载内容，迁移检查同时观测实际阶段、进展和最终结果，再校对原文件摘要。保留有界的停滞与总时限。[Git 选择器现场](<H:/ecra-accept-20261128/evidence/R15A-current-git-picker.log>) · [任务表单现场](<H:/ecra-accept-20261128/evidence/R15A-current-task-form.log>) · [覆盖页面现场](<H:/ecra-accept-20261128/evidence/R15A-coverage-inspection/receipt.json>) · [迁移现场](<H:/ecra-accept-20261128/evidence/R15A-current-degraded.log>)
+
+同一发行源码上已经实际重开保存的 Git 基准与工程，发起真实编译扫描并读回诊断 ZIP，打开覆盖详情后核对具体变量，连续导入和迁移同一旧归档两次。修改位于验收脚本，Studio 的业务行为和归档内容照旧。[Git 基准与重开](<H:/ecra-accept-20261128/evidence/R15A-git-picker-retry/receipt.json>) · [正式任务和诊断](<H:/ecra-accept-20261128/evidence/R15A-task-form-retry/receipt.json>) · [覆盖详情](<H:/ecra-accept-20261128/evidence/R15A-coverage-inspection-retry/receipt.json>) · [旧归档重复迁移](<H:/ecra-accept-20261128/evidence/R15A-degraded-retry/acceptance.json>)
+
+## I45 源码解压后无法沿使用说明找到历史验证和 F4 目标配置
+
+原 README 有三个链接指向提交中不存在的外部验证目录。修订后，H747、F103 链接指向随源码提供的历史记录，H745 链接直接指向可运行的双核验证。F4 目标说明在工作树中存在，但原重建源码清单未收录 `docs/fixes`，用户解压后无法阅读配置及自动识别说明。修正 `scripts/export_rebuild_source.py` 收录该目录的 Markdown 指南。真实源码目录中的 76 处本地引用均已逐项解析。源码 ZIP 导出时再次对归档成员解析这 76 处引用，同时核对 F4 自动选择的二级指南。[原始缺失位置](<H:/ecra-accept-20261128/evidence/r15-user-guide-links-before.json>) · [工作树逐链接回读](<H:/ecra-accept-20261128/evidence/r15-user-guide-links-after.json>) · [F4 配置和下一层指南回归](<H:/ecra-accept-20261128/evidence/r15-guide-regression.xml>) · [重建源码包核对](<H:/ecra-accept-20261128/evidence/r15-corrected-rebuild-source.json>)
+
+|原限制|阻碍的用户场景|实际保护目标|调整方式|用户现在怎样操作|实测证据|
+|---|---|---|---|---|---|
+|原生测量强制保留 8 GiB，要求记录目录不存在|小工程测量、外部已有诊断目录|避免写满盘、隔离冷启动数据和已有证据|按实际余量和可选保留值处理，在所选目录创建专属记录|为 `--work` 选择已有文件夹，给冷测指定工具内的空数据槽|I43 的两次实测及回归|
+|源码 ZIP 排除 F4 配置指南|迁移后不清楚何时自动识别目标，何时显式指定|只交付构建输入、使用说明与教学资产|随源码提供相关 Markdown 指南，排除测试输出|解压后从 README 直接打开 F4 配置和自动选择说明|I45 的工作树和源码 ZIP 路径核查|

@@ -458,9 +458,9 @@ python scripts/verify_design.py --all
 
 第一条命令运行设计用例和控制流反例。第二条使用开发环境的 pytest 和测试依赖运行整个测试目录。两者都保存 D01–D20 的报告、日志及实测 TU。默认位置为工具下的 `workspace/acceptance/design-acceptance/`，也可加 `--out "D:\工程验收\本周结果"`。已有目录会保留原文件并创建本次子目录。场景预期见 [Demo 验收矩阵](examples/stm32_demo/cases/README.md)，实现边界见 [设计追踪矩阵](docs/design_traceability.md) 与 [本轮开发报告](docs/final_implementation_report.md)。
 
-代码按 `config`、`compilation`、`extract`、`pointer_extract`、`points_to`、`analysis`、`multicore`、`review`、`report`、`html_report`、`cli` 分层。真实 STM32H747 三变体工程和可重复验收入口见 [验证工程说明](validation/stm32_concurrency/README.md)，当前进度见 [progress.md](validation/stm32_concurrency/progress.md)。已建立真实 ARM 构建和 GCC 独立变量台账，最终是否通过以 `acceptance.json` 为准；没有目标板烧录验证。逐项需求审核与本次修复见 [需求审核记录](docs/requirements-audit.md)。
+代码按 `config`、`compilation`、`extract`、`pointer_extract`、`points_to`、`analysis`、`multicore`、`review`、`report`、`html_report`、`cli` 分层。历史 STM32H747 的 ARM 构建与覆盖结果见[迁移验证记录](docs/portability-validation.md)。随源码提供的 STM32H745 双核用例会分别构建 M7 与 M4，并核对链接后同一 SRAM 地址上的共享对象。见[双核界面验收脚本](scripts/validate_linked_cores_ui.py)、[双核工作流测试](tests/test_multicore_workflow.py)和[逐项需求审核](docs/requirements-audit.md)。
 
-用户复制的 STM32F103C8 `serial - continue` 工程已增加实际主循环/中断/DMA/FreeRTOS 并发注入与独立验收，见 [42 场景矩阵及复现入口](validation/serial_continue/README.md)。结果以该目录的 `acceptance.json` 为准，静态发现、真实模型复核和未做的板上验证分别记录；源文件保留故意注入的缺陷。
+历史 STM32F103C8 `serial - continue` 使用单独提供的固件工程。工程路径、扫描及真实 OpenCode 复核记录见[串口工程复核记录](docs/opencode-review-validation.md)。在新电脑上复测这个工程时，请先复制固件并在工程配置中选择其当前位置。
 
 接口依据：[Clang libclang](https://clang.llvm.org/docs/LibClang.html)、[OpenCode CLI](https://opencode.ai/docs/cli/)、[OpenCode 权限](https://opencode.ai/docs/permissions/)。
 # global_static_concurrency_design

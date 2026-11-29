@@ -19,7 +19,7 @@ def main():
     args=parser.parse_args()
     engine,config,folder,scripts=[getattr(args,k).resolve() for k in ('engine','config','evidence','scripts')]
     sys.path.insert(0,str(scripts));sys.path.insert(0,str(engine))
-    from validate_release_workflow import studio
+    from validate_release_workflow import check_and_save_profile, studio
     from ecra.scan_store import EvidenceProvider
     folder.mkdir(parents=True,exist_ok=False)
     data=engine/'workspace/data-roots'/('task-form-'+uuid.uuid4().hex[:8])
@@ -40,7 +40,7 @@ def main():
             page.get_by_label('固件目录（绝对路径）',exact=True).fill(cfg['project']['root'])
             for _ in range(3):btn('下一步').click()
             expand('高级完整 YAML');page.get_by_label('高级完整 YAML',exact=True).fill(json.dumps(cfg,ensure_ascii=False))
-            btn('检查配置与工具路径').click();btn('保存独立配置').click();expect(page.locator('.activity')).to_have_count(0)
+            proof['profile_operation']=check_and_save_profile(page)
             panel=page.get_by_role('region',name='真实构建预检查',exact=True)
             page.route('**/api/tasks/*/plan?*',lambda route:route.abort(),times=1)
             panel.get_by_role('button',name=re.compile('^(重新)?检查真实构建$')).click()
