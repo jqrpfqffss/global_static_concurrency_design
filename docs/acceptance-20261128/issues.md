@@ -185,3 +185,25 @@ I38 的六个原文件已完整重跑，测试方法和已跳过项目的身份�
 R14 的 Git 和独立工作副本专项实测已正常结束，pytest 写入 107 个测试方法和 14 个子用例的完成记录。随后汇总程序假设每个节点都有“模块、类、方法”三段，在没有类名的测试函数上抛出 IndexError。原 pytest 日志及最初的汇总错误均保留。修改验证器，保留完整模块路径、可选类名、函数和参数身份，核对每项 XML、重复身份、子用例计数和真实退出码。[原始 JUnit](<H:/ecra-accept-20261128/evidence/r14-verify-git-ownership.xml>) · [匹配 107 个原节点及 14 个子用例](<H:/ecra-accept-20261128/evidence/r14-checked-git-suite.json>)
 
 Windows 的物理设备已重新查询。20 项目标复测在 C 盘的发行源码上运行，临时固件位于 H；107 项 Git 复测使用同一份 C 盘源码，临时固件位于 E。C 属于 SSD，H 和 E 属于不同的机械盘。旧证据文件名中的 SSD 描述源码位置。不同负载与盘符下的墙钟时间不能直接用于宣称扫描性能变化。[磁盘与分区原始记录](<H:/ecra-accept-20261128/evidence/r15-physical-disk-map.json>)
+
+## I40 显示缩放验收误判恢复成功
+
+最初 Windows 桌面为 175%。旧观察器按 GetDpiForSystem 的缓存值判断恢复，退出后设置页仍选中 150%。已在 Windows 设置中恢复 175%，并用桌面窗口的 168 DPI 交叉核对。验证器现在读取设置页的真实选项，同步测量两个 Studio 窗口的 DPI、浏览器比例、普通与最大化弹窗及底部操作按钮。两个进程的收据原子发布，对 Windows 短暂的共享冲突有限次重试。R14 源码与其实际 ZIP 在 100%、125%、150% 的三轮操作均通过，最终恢复 175%。R15 单独使用其发行收据。[恢复原设置](<H:/ecra-accept-20261128/evidence/r15-display-recovery.json>) · [共享冲突现场](<H:/ecra-accept-20261128/evidence/r14-physical-controls-settings-verified.log>) · [两扇原生窗口、实测尺寸及恢复记录](<H:/ecra-accept-20261128/evidence/r14-display-results-observed.json>)
+
+## I41 源码教学验收的默认和自选输出被拒绝
+
+在发行源码的独立解压副本执行 README 中的 `python scripts/verify_design.py`。20 个样例已分别编译为 ARM ELF 目标文件。旧脚本随后将报告和复核工作区都指向源码目录下的 `output`。复核层拒绝写入，20 个样例均留下不完整的报告。临时固件位于测试工具的 workspace 时，其余 24 项还触发了固件和活动数据根重叠检查。脚本原来的 `--all` 使用 unittest，收集不到仓库中的 pytest 模块函数和参数化测试。[44 项原始错误及真实命令](<H:/ecra-accept-20261128/evidence/R15A-design-oracles/actual-source-command.log>) · [编译收据与源文件哈希](<H:/ecra-accept-20261128/evidence/R15A-design-oracles/receipt.json>)
+
+改动涉及 `scripts/verify_design.py`、两个设计测试夹具及使用说明。命令在工具的专属数据槽运行，将每项完整报告交付到默认或自选目录。已有目录自动创建本次子目录。默认设计验收继续使用标准库 unittest；`--all` 通过 pytest 运行完整测试目录并保留 JUnit。已实际从无关工作目录分别运行默认命令和外部中文已有目录。两次各通过 44 项，并从导出目录重新按实际参数编译全部 20 个固件，核对词条身份、保护、覆盖、访问数、SQLite 和离线证据。无关文件的 SHA-256 未变。[两个目录、40 份目标和回读](<H:/ecra-accept-20261128/evidence/R15A-design-normal-checked/receipt.json>)
+
+## I42 教学矩阵和导出事实与固件输入不一致
+
+旧教学说明将 D11、D12、D15 都列为 UNKNOWN。实际 C 中 D11 的主程序和中断都递增同一对象，BASEPRI 能否遮蔽该中断尚不确定。D12 两个入口直接递增同一对象，另一个函数指针调用不消除这组已证访问。D15 的 CPU 与 UART RX DMA 访问同一缓冲区，DMA 生命周期未证实。三项均应保留 SUSPECT，其中 D11、D15 的覆盖为 PARTIAL。D14 只有地址逃逸，仍为 UNKNOWN。已经更正教学表，保留原有静态分类。[运行前预期与旧表](<H:/ecra-accept-20261128/evidence/R15A-design-oracles/before.json>)
+
+设计测试此前给报告填入一个已解析 TU，同时导出空的 TU 明细。Windows 文本写入还把固件的 LF 转为 CRLF。夹具现在记录 Extractor 实际返回的 TU、诊断与状态，并原样保留提供的源字节。校验已确认 D01 的旧输出为 47 字节、原件为 45 字节。修复后 20 个样例的原件与交付源文件逐字节对应。[首次修复后的核对失败](<H:/ecra-accept-20261128/evidence/r15-design-correct-normal.log>) · [原始 C、实际命令、TU 身份及最终分类](<H:/ecra-accept-20261128/evidence/R15A-design-normal-checked/receipt.json>)
+
+### 限制清理与可用性整改补充
+
+|原限制|受阻场景|实际保护目标|调整方式|用户现在怎样操作|实测证据|
+|---|---|---|---|---|---|
+|教学报告的外部目录也必须是工具的活动数据根|默认命令、自选目录、保存到已有中文目录|内部复核状态隔离，原文件不被覆盖|隔离每次任务，结果单独导出，明确打印本次目录|使用默认命令或指定 --out；可在已有目录连续运行|I41 的两个真实运行和外部文件校验|

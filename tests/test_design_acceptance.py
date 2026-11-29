@@ -1,6 +1,7 @@
 """D01-D20: real Clang, facts, CFG, SQLite, both HTMLs and offline queue."""
 import json
 import os
+import shutil
 import sqlite3
 import unittest
 from contextlib import closing
@@ -28,6 +29,7 @@ EXPECTED = {
 
 
 class DesignCases(unittest.TestCase):
+    out = fixtures.ProjectTest.out
     setUp = fixtures.ProjectTest.setUp
     project = fixtures.ProjectTest.project
     extract = fixtures.ProjectTest.extract
@@ -38,15 +40,15 @@ class DesignCases(unittest.TestCase):
             # Use durable project roots so packet/source references remain
             # valid after unittest removes its otherwise isolated temp dirs.
             self.root = Path(destination)/case
-            (self.root/'.ecra').mkdir(parents=True, exist_ok=True)
+            (self.root/'.ecra').mkdir(parents=True)
         name, classification, protection = EXPECTED[case]
-        source = (ROOT/'examples/stm32_demo/cases'/case/'main.c').read_text(encoding='utf-8')
+        source = (ROOT/'examples/stm32_demo/cases'/case/'main.c').read_bytes()
         cfg = self.project({'main.c':source}, contexts=[dict(id='main',kind='MAIN',functions=['main'])],
                            review=dict(enabled=False,prepare_packets=True))
         cfg['project']['nvic_priority_bits'] = 4
         if case == 'D16':
             cfg['critical_sections'] = [dict(enter='Enter',exit='Leave',type='irq_mask')]
-        facts, report = self.extract(cfg)
+        facts, report = self.extract(cfg, retain_units=True)
         target = next(v for v in facts['variables'] if v['name']==name)
         self.assertEqual(target['static_classification'],classification,target)
         self.assertEqual(target['protection_status'],protection,target)
@@ -81,9 +83,7 @@ class DesignCases(unittest.TestCase):
         if case == 'D19':
             self.assertEqual(len(target['writers']),1)
             self.assertGreaterEqual(len(target['contexts']),2)
-        facts.setdefault('translation_units', [])
-        report['coverage'].update(translation_units_total=1,translation_units_parsed=1,parse_coverage_percent=100)
-        out = self.root/'.ecra'
+        out = self.out
         generate(out,facts,report,[])
         reviews = review_all(self.root,out,cfg,facts,report,'design-fixture',progress=lambda _:None)
         generate(out,facts,report,reviews)
@@ -111,6 +111,10 @@ class DesignCases(unittest.TestCase):
         with closing(sqlite3.connect(out/'facts.db')) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM variables WHERE static_classification IN ('SAFE_PROVEN','SHARED_NO_REVIEW','SUSPECT','UNKNOWN')").fetchone()[0],counts['total'])
             self.assertEqual(db.execute('SELECT COUNT(*) FROM accesses').fetchone()[0],len(access_ids))
+        if destination:
+            # Keep the real inputs at their final paths. Export only this case's verified report
+            # into the directory the runner exclusively reserved for this execution.
+            shutil.copytree(out, self.root/'.ecra', dirs_exist_ok=True)
 
 
 def _test(case):
@@ -231,6 +235,7 @@ class PriorityAdversarial(unittest.TestCase):
 
 
 class SafeSampleIntegration(unittest.TestCase):
+    out = fixtures.ProjectTest.out
     setUp = fixtures.ProjectTest.setUp
     project = fixtures.ProjectTest.project
     extract = fixtures.ProjectTest.extract
@@ -240,11 +245,9 @@ class SafeSampleIntegration(unittest.TestCase):
         cfg = self.project({'a.c':'static int value; int main(void){value++;return 0;}'},
             contexts=[dict(id='main',kind='MAIN',functions=['main'])],
             review=dict(enabled=False,prepare_packets=True))
-        facts, report = self.extract(cfg)
-        facts.setdefault('translation_units', [])
+        facts, report = self.extract(cfg, retain_units=True)
         report['review_safe_samples'] = safe_review_samples(facts,1)
-        report['coverage'].update(translation_units_total=1,translation_units_parsed=1,parse_coverage_percent=100)
-        out = self.root/'.ecra'
+        out = self.out
         generate(out,facts,report,[])
         receipts = review_all(self.root,out,cfg,facts,report,'sample',progress=lambda _:None)
         generate(out,facts,report,receipts)

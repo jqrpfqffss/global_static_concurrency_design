@@ -44,7 +44,7 @@ try {
     $deadline = [DateTime]::UtcNow.AddSeconds(5)
     do {
         $items = @($found[0].Window.FindAll($scope, $item))
-        $choice = @($items | Where-Object { $_.Current.Name -match ('^\s*' + $Percent + '%($|\s|\(|（)') })
+        $choice = @($items | Where-Object { $_.Current.Name -match '^\s*(\d+)%' -and [int]$Matches[1] -eq $Percent })
         if ($choice.Count -eq 1) { break }
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $deadline)

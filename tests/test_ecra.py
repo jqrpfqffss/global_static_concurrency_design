@@ -36,7 +36,10 @@ class ProjectTest(unittest.TestCase):
     def project(self, sources, contexts=None, review=None):
         entries = []
         for name, text in sources.items():
-            (self.root / name).write_text(text, encoding="utf-8")
+            if isinstance(text, bytes):
+                (self.root / name).write_bytes(text)
+            else:
+                (self.root / name).write_text(text, encoding="utf-8")
             if name.endswith((".c", ".cpp")):
                 entries.append(dict(directory=str(self.root), file=name,
                                     arguments=["arm-none-eabi-gcc", "-mcpu=cortex-m7", "-mthumb", "-c", name, "-o", name + ".o"]))
@@ -52,13 +55,22 @@ class ProjectTest(unittest.TestCase):
         WorkspaceResolver.resolve(self.root, cfg['analysis']).initialize()
         return cfg
 
-    def extract(self, cfg):
+    def extract(self, cfg, *, retain_units=False):
         units, audit = prepare(self.root, cfg)
         parts = [Extractor(dict(root=str(self.root), unit=u, config=cfg)).run() for u in units]
         for part in parts:
             self.assertEqual(part["parse_status"], "PARSED", part["diagnostics"])
         facts = merge(parts)
         coverage = dict(translation_units_failed=0, **audit)
+        if retain_units:
+            self.assertTrue(units, "A design case must actually parse its firmware")
+            for unit, part in zip(units, parts, strict=True):
+                unit.update(parse_status=part["parse_status"], diagnostics=part["diagnostics"],
+                            includes=part.get("includes", []))
+            facts["translation_units"] = units
+            parsed = sum(unit["parse_status"] == "PARSED" for unit in units)
+            coverage.update(translation_units_total=len(units), translation_units_parsed=parsed,
+                            parse_coverage_percent=100 * parsed / len(units))
         report = analyze(facts, cfg, coverage)
         return facts, report
 

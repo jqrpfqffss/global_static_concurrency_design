@@ -10,10 +10,15 @@ import time
 
 
 def read(path):
-    try:
-        return json.loads(path.read_text("utf-8-sig"))
-    except FileNotFoundError:
-        return {}
+    for attempt in range(5):
+        try:
+            return json.loads(path.read_text("utf-8-sig"))
+        except FileNotFoundError:
+            return {}
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 4:
+                raise
+            time.sleep(0.05 * 2**attempt)
 
 
 def wait_until(test, deadline, message):

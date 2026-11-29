@@ -101,7 +101,7 @@ def main():
         with (docs/name).open(encoding='utf-8-sig',newline='') as source:
             rows=list(csv.DictReader(source))
         reference_columns = [key for key in rows[0] if
-                             key in ('证据位置', '历次证据', '历史 R13 证据') or key.endswith('逐控件证据')]
+                             key in ('证据位置', '历次证据') or (key.startswith('历史 R') and key.endswith('证据')) or key.endswith('逐控件证据')]
         for r in rows:
             for column in reference_columns:
                 r[column]='；'.join(select(it) for it in r[column].split('；') if it)
@@ -173,8 +173,10 @@ def main():
     collect(args.packaging_receipt,'release/formal-build.json')
     collect(submitted.with_name(submitted.name+'.receipt.json'),'release/'+submitted.name+'.receipt.json')
     for p in sorted(docs.glob('verify_*.py')):collect(p,'checks/'+p.name)
-    for p in (docs/'verify_windows_delivery.ps1', docs/'build_reader_fixture.py'):
+    for p in (docs/'verify_windows_delivery.ps1', docs/'display_scale.ps1', docs/'build_reader_fixture.py'):
         collect(p,'checks/'+p.name)
+    for name in ('test_portable_build.py', 'test_runtime_storage.py', 'test_opencode_protocol.py', 'test_studio_review_materials.py'):
+        collect(src/'tests'/name,'checks/tests/'+name)
     collect(Path(__file__),'checks/assemble_evidence_kit.py')
     for p in sorted((src/'scripts').glob('validate_*.py')):collect(p,'checks/scripts/'+p.name)
     collect(src/'tests/test_portable_build.py','checks/tests/test_portable_build.py')

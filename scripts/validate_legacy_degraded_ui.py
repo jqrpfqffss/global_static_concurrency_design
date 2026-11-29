@@ -70,6 +70,28 @@ def main():
         def passed(name):
             receipt['tests'].append(dict(name=name,status='PASS',related=['U21','U19 subset','U24','H6']))
             (output/'progress.json').write_text(json.dumps(receipt,ensure_ascii=False,indent=2),'utf-8');print('PASS '+name,flush=True)
+        def start_migration(region):
+            region.get_by_role('button',name='开始只读迁移',exact=True).click()
+            execution=region.get_by_role('region',name='旧迁移执行状态',exact=True)
+            done=execution.get_by_role('button',name='打开迁移结果',exact=True)
+            transitions=[]
+            receipt.setdefault('migration_progress',[]).append(transitions)
+            started=last_change=time.monotonic()
+            previous=None
+            while not done.is_visible():
+                alert=region.get_by_role('alert')
+                if alert.is_visible():
+                    raise RuntimeError(alert.inner_text())
+                message=execution.inner_text() if execution.is_visible() else ''
+                now=time.monotonic()
+                if message!=previous:
+                    transitions.append(dict(seconds=round(now-started,2),message=message))
+                    previous=message
+                    last_change=now
+                if now-last_change>120 or now-started>600:
+                    raise TimeoutError(f'旧归档迁移停止反馈，最近界面状态 {previous}')
+                page.wait_for_timeout(500)
+            transitions.append(dict(seconds=round(time.monotonic()-started,2),message=execution.inner_text()))
         page.get_by_role('button',name='打开示例',exact=True).click();expect(page.get_by_role('heading',name='先处理需要核实的变量',exact=True)).to_be_visible(timeout=60000)
         existing=next(p for p in (data/'scans').iterdir() if (p/'scan.db').is_file());existing_sha=sha256(existing/'scan.db')
         page.get_by_role('link',name='数据与共享',exact=True).click();page.get_by_role('tab',name='旧结果迁移',exact=True).click();migration=page.get_by_role('region',name='旧结果只读迁移',exact=True)
@@ -80,7 +102,7 @@ def main():
         migration.get_by_role('checkbox',name='证据不全时只保存原文件',exact=False).check()
         migration.get_by_role('button',name='检查旧目录与归属',exact=True).click();expect(migration.get_by_label('旧迁移计划',exact=True)).to_contain_text('未验证原件归档')
         expect(migration.get_by_label('旧迁移计划',exact=True)).to_contain_text('缺少完整facts.json');shot('01-explicit-degraded-plan')
-        migration.get_by_role('button',name='开始只读迁移',exact=True).click();expect(migration.get_by_role('button',name='打开迁移结果',exact=True)).to_be_visible(timeout=120000)
+        start_migration(migration)
         migration.get_by_role('button',name='打开迁移结果',exact=True).click();expect(page.get_by_role('heading',name='查看未验证的旧原件',exact=True)).to_be_visible()
         expect(page.get_by_role('heading',name='未恢复可信静态证据，零可核验对象不等于零风险',exact=True)).to_be_visible()
         expect(page.locator('.cards')).to_have_count(0);expect(page.get_by_role('button',name='继续人工确认',exact=True)).to_have_count(0)
@@ -121,7 +143,8 @@ def main():
         migration.get_by_label('旧结果目录（绝对路径）',exact=True).fill(str(source));migration.get_by_label('旧记录中的原工程目录',exact=True).fill(root)
         migration.get_by_role('checkbox',name='证据不全时只保存原文件',exact=False).check()
         migration.get_by_role('button',name='检查旧目录与归属',exact=True).click();expect(migration.get_by_label('旧迁移计划',exact=True)).to_be_visible()
-        migration.get_by_role('button',name='开始只读迁移',exact=True).click();expect(migration.get_by_text('相同来源已导入：打开已有归档，原人工确认保留。',exact=True)).to_be_visible(timeout=120000)
+        start_migration(migration)
+        expect(migration.get_by_text('相同来源已导入：打开已有归档，原人工确认保留。',exact=True)).to_be_visible()
         assert len(list((data/'scans').iterdir()))==2 and sha256(scan/'scan.db')==static and sha256(existing/'scan.db')==existing_sha
         assert before==inventory(source) and original_before==inventory(original)
         assert not receipt['page_errors'] and not receipt['external_requests']

@@ -54,7 +54,8 @@ def main():
             def current(url):
                 page.goto(url);nav("历史与对比")
                 page.get_by_label("归档 "+scan.name,exact=True).get_by_role("button",name="打开结果").click()
-                expect(page.locator(".activity")).to_have_count(0)
+                page.wait_for_url(re.compile(r"#/overview$"), timeout=120000)
+                expect(page.get_by_role("button",name="查看当前工程与构建身份",exact=True)).to_be_visible()
             with studio(engine,data,folder) as (url,api):
                 current(url)
                 if args.mode=="diff":

@@ -450,13 +450,13 @@ ORDER BY v.symbol_id, a.file, a.line;
 ST 官方 STM32CubeF4 USB CDC 裸机工程的 ARM 构建、20 项深层并发预埋矩阵、真实 OpenCode 复核与误报校准见 [实工程验证报告](docs/stm32_cube_cdc_validation.md)。可重复执行的源码、独立预期和入口见 [场景说明](tests/fixtures/stm32_cdc/README.md)；包含风险、安全对照与二进制实现缺失场景，未进行目标板烧录。
 
 ```powershell
-python -m unittest discover -s tests -v
+python scripts/verify_design.py
 python scripts/verify_design.py --all
 ```
 
 测试覆盖真实 Clang AST、符号身份、读写/RMW/宏、数组/指针/sizeof、C++ 静态成员、调用传播/递归、任务注册、保护六态与完整窗口、旧快照、部分失败、SQLite 和 OpenCode 子进程协议/超时/缓存。OpenCode 协议测试使用可控的假 CLI；未假装完成真实模型复核或目标板验证。
 
-第二条命令额外保留验收日志和 D01–D20 的全部报告，输出到 `output/design-acceptance/`。场景预期见 [Demo 验收矩阵](examples/stm32_demo/cases/README.md)，实现边界见 [设计追踪矩阵](docs/design_traceability.md) 与 [本轮开发报告](docs/final_implementation_report.md)。
+第一条命令运行设计用例和控制流反例。第二条使用开发环境的 pytest 和测试依赖运行整个测试目录。两者都保存 D01–D20 的报告、日志及实测 TU。默认位置为工具下的 `workspace/acceptance/design-acceptance/`，也可加 `--out "D:\工程验收\本周结果"`。已有目录会保留原文件并创建本次子目录。场景预期见 [Demo 验收矩阵](examples/stm32_demo/cases/README.md)，实现边界见 [设计追踪矩阵](docs/design_traceability.md) 与 [本轮开发报告](docs/final_implementation_report.md)。
 
 代码按 `config`、`compilation`、`extract`、`pointer_extract`、`points_to`、`analysis`、`multicore`、`review`、`report`、`html_report`、`cli` 分层。真实 STM32H747 三变体工程和可重复验收入口见 [验证工程说明](validation/stm32_concurrency/README.md)，当前进度见 [progress.md](validation/stm32_concurrency/progress.md)。已建立真实 ARM 构建和 GCC 独立变量台账，最终是否通过以 `acceptance.json` 为准；没有目标板烧录验证。逐项需求审核与本次修复见 [需求审核记录](docs/requirements-audit.md)。
 

@@ -38,12 +38,17 @@ def main():
     p.add_argument("--closed-scan",type=Path,help="Use a verified, closed native test scan for this display check")
     args=p.parse_args()
     engine=args.engine.resolve();folder=args.evidence.resolve();folder.mkdir(parents=True,exist_ok=False)
+    sys.path.insert(0,str(engine))
+    from ecra.common import replace_file
     sys.path.insert(0,str(args.scripts.resolve()))
     from validate_release_workflow import studio
     data=engine/"workspace/data-roots"/("display-"+uuid.uuid4().hex[:10])
     r=dict(engine=str(engine),data=str(data),initial_dpi=None,readings={},passed=False,complete=False)
     def save():
-        path=folder/"receipt.json";tmp=path.with_suffix(".new");tmp.write_text(json.dumps(r,ensure_ascii=False,indent=2),"utf8");tmp.replace(path)
+        path=folder/"receipt.json"
+        tmp=path.with_suffix(".new")
+        tmp.write_text(json.dumps(r,ensure_ascii=False,indent=2),"utf8")
+        replace_file(tmp,path)
     if args.closed_scan is not None:
         archive=args.closed_scan.resolve(strict=True)
         manifest=json.loads((archive/"manifest.json").read_text("utf8"))
