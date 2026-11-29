@@ -42,6 +42,28 @@ class AcceptanceProcessTests(unittest.TestCase):
         self.assertEqual(self.check.records[0]['exit_code'], 0)
         self.assertGreater(self.check.records[0]['seconds'], 2)
 
+    def test_cli_output_without_checkpoint_files_advances_idle_deadline(self):
+        script = ('import sys,time\n'
+                  'for stage in range(9):\n'
+                  '    print(stage, file=sys.stderr if stage % 2 else sys.stdout, flush=True)\n'
+                  '    time.sleep(.4)\n'
+                  'sys.exit(2)')
+        self.check.command('CLI scan', [sys.executable, '-u', '-c', script], allowed=(2,),
+                           idle_seconds=2.5, total_seconds=20)
+        record = self.check.records[0]
+        self.assertEqual(record['exit_code'], 2)
+        self.assertGreater(record['last_progress_seconds'], 2.5)
+        self.assertGreater(record['progress_bytes'][Path(record['stderr_log']).name], 0)
+        self.assertGreater(record['progress_bytes'][Path(record['log']).name], 0)
+
+    def test_continuous_output_cannot_extend_total_deadline(self):
+        script = 'import time\nwhile True:\n print("working", flush=True); time.sleep(.25)'
+        with self.assertRaisesRegex(TimeoutError, '超过总时限'):
+            self.check.command('nonterminating', [sys.executable, '-u', '-c', script],
+                               idle_seconds=5, total_seconds=2)
+        self.assertEqual(self.check.records[0]['timeout_reason'], 'total')
+        self.assertIsNone(self.check.records[0]['exit_code'])
+
     def test_stall_stops_only_the_owned_grandchild_and_keeps_diagnostics(self):
         marker, unrelated = self.work/'orphan', self.work/'unrelated'
         script = ('from pathlib import Path\nimport sys,time\n'
@@ -57,6 +79,7 @@ class AcceptanceProcessTests(unittest.TestCase):
                                    progress_files=[marker], idle_seconds=2, total_seconds=15)
             independent.wait(timeout=15)
         self.assertTrue(self.check.records[0]['timed_out'])
+        self.assertEqual(self.check.records[0]['timeout_reason'], 'idle')
         self.assertIn('child started', Path(self.check.records[0]['log']).read_text())
         self.assertIn('diagnostic retained', Path(self.check.records[0]['stderr_log']).read_text())
         self.assertEqual(unrelated.read_text(), 'completed')

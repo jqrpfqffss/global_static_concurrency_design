@@ -187,24 +187,34 @@ class Acceptance:
         self.save()
         started = last_progress = time.monotonic()
         previous = None
+        watched = (log, errors, *progress_files)
+        interval = min(2, idle_seconds / 4)
         try:
             with log.open('wb') as out, errors.open('wb') as err, owned_child_process(
                     invocation, cwd=cwd or self.work, env=self.env, stdout=out, stderr=err) as proc:
                 while proc.poll() is None:
                     now = time.monotonic()
-                    if progress_files:
-                        observed = {p.name: p.stat().st_size for p in progress_files if p.is_file()}
-                        if observed != previous:
-                            last_progress, previous = now, observed
-                            record['progress_bytes'] = observed
-                            record['last_progress_seconds'] = round(now-started, 2)
-                            self.save()
+                    observed = {}
+                    for path in watched:
+                        try:
+                            observed[path.name] = path.stat().st_size
+                        except FileNotFoundError:
+                            continue  # A later stage may not have created its checkpoint yet.
+                    if observed != previous:
+                        last_progress, previous = now, observed
+                        record['progress_bytes'] = observed
+                        record['last_progress_seconds'] = round(now-started, 2)
+                        self.save()
                     remaining = min(started + total_seconds, last_progress + idle_seconds) - now
                     if remaining <= 0:
+                        if proc.poll() is not None:
+                            break
                         record['timed_out'] = True
-                        raise TimeoutError(f'{label} 超时，已用 {now-started:.1f} 秒，最后进展 {now-last_progress:.1f} 秒前。查看 {log} 和 {errors}。')
+                        record['timeout_reason'] = 'total' if now >= started + total_seconds else 'idle'
+                        reason = '超过总时限' if record['timeout_reason'] == 'total' else '持续无进展'
+                        raise TimeoutError(f'{label} {reason}，已用 {now-started:.1f} 秒，最后进展 {now-last_progress:.1f} 秒前。查看 {log} 和 {errors}。')
                     try:
-                        proc.wait(timeout=min(remaining, 2) if progress_files else remaining)
+                        proc.wait(timeout=min(remaining, interval))
                     except subprocess.TimeoutExpired:
                         continue
                 record['exit_code'] = proc.returncode
@@ -389,7 +399,8 @@ SECTIONS { .isr_vector : { KEEP(*(.isr_vector)) } > FLASH
             raise ValueError('Doctor did not use the isolated build database')
         stale = build/'stale-ecra-output.txt'
         stale.write_text('remove only ECRA output', encoding='utf-8')
-        self.command('ecra.cmd run no review real ARM build and scan', self.ecra('run',config,'--no-review'), allowed=(2,))
+        self.command('ecra.cmd run no review real ARM build and scan', self.ecra('run',config,'--no-review'),
+                     allowed=(2,), total_seconds=2400)
         canonical_code=('import json,sys;from pathlib import Path;from ecra.config import load_config;'
             'from ecra.workflow import output_path;from ecra.scan_store import EvidenceProvider;'
             'r=Path(sys.argv[1]);c=load_config(r,sys.argv[2])[0];o=output_path(r,c);p=EvidenceProvider(o/"scan.db");'
