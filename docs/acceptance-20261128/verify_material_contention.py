@@ -1,21 +1,24 @@
-"""Hold a genuine reader at its first document. Run the editor and a native task snapshot from another process."""
+"""Test the editor and native task snapshots on an isolated, disposable ECRA installation.
+
+The test updates that installation's config/review_context.md through Studio. Its evidence,
+both revisions and task snapshots remain available after the application closes.
+"""
 import argparse
 from contextlib import contextmanager
 import hashlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
-
-
+from uuid import uuid4
 
 def file_hash(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def worker(kind,engine,folder):
+def worker(kind,engine,folder,case):
     sys.path.insert(0,str(engine))
     from ecra.studio import review_materials as materials
     if kind=='reader':
@@ -32,7 +35,7 @@ def worker(kind,engine,folder):
         docs=materials.describe()['documents']
         (folder/'reader.json').write_text(json.dumps({k:v['revision'] for k,v in docs.items()}),'utf8')
     else:
-        dest=engine/'workspace/data-roots/known-material-reader/work/material-test'/kind
+        dest=case/'work/material-test'/kind
         dest.mkdir(parents=True,exist_ok=False)
         metadata=materials.stage(dest.parent/'profile.yaml',dest)
         (dest/'checked.json').write_text(json.dumps(metadata,ensure_ascii=False),'utf8')
@@ -44,23 +47,31 @@ def main():
     parser.add_argument('--worker',choices=['reader','first-snapshot','next-snapshot'])
     parser.add_argument('--engine',type=Path,required=True)
     parser.add_argument('--evidence',type=Path,required=True)
+    parser.add_argument('--case',type=Path,help=argparse.SUPPRESS)
     parser.add_argument('--scripts',type=Path)
     parser.add_argument('--python',type=Path,default=Path(sys.executable))
     parser.add_argument('--expect-reader-conflict',action='store_true')
     args=parser.parse_args();engine=args.engine.resolve();out=args.evidence.resolve()
-    if args.worker:return worker(args.worker,engine,out)
+    if args.worker:
+        if args.case is None or not args.case.resolve().is_relative_to(engine/'workspace/data-roots'):
+            parser.error('The worker needs the data directory created by the test')
+        return worker(args.worker,engine,out,args.case.resolve())
     from playwright.sync_api import expect, sync_playwright
-    out.mkdir(parents=True,exist_ok=False)
+    if out.exists():
+        out=Path(tempfile.mkdtemp(prefix='ECRA-materials-',dir=out))
+    else:
+        out.mkdir(parents=True)
+    print(str(out),flush=True)
     sys.path[:0]=[str(engine),str(args.scripts.resolve())]
     from validate_release_workflow import studio
-    data=engine/'workspace/data-roots/known-material-reader';data.mkdir(parents=True,exist_ok=False)
+    data=engine/'workspace/data-roots'/('material-readers-'+uuid4().hex[:12]);data.mkdir(parents=True)
     snapshots=data/'work/material-test'
     proof=dict(engine=str(engine),data=str(data),snapshots=str(snapshots),worker_runtime=str(args.python.resolve()),steps=[],passed=False)
     def save():(out/'receipt.json').write_text(json.dumps(proof,ensure_ascii=False,indent=2),'utf8')
     def note(msg):
         proof['steps'].append(msg);save()
     def run_cmd(kind):
-        return [str(args.python.resolve()),'-B','-X','utf8',str(Path(__file__).resolve()),'--worker',kind,'--engine',str(engine),'--evidence',str(out)]
+        return [str(args.python.resolve()),'-B','-X','utf8',str(Path(__file__).resolve()),'--worker',kind,'--engine',str(engine),'--evidence',str(out),'--case',str(data)]
     def snapshot(kind):
         with (out/(kind+'.log')).open('xb') as log:
             proc=subprocess.run(run_cmd(kind),cwd=engine,stdout=log,stderr=subprocess.STDOUT,timeout=45)
@@ -116,7 +127,7 @@ def main():
                     dialog.get_by_role('tab',name='工程背景（可留空）').click()
                     editor=dialog.get_by_label('工程背景正文',exact=True)
                     expect(editor).to_be_visible()
-                    text='并发验收的第二个材料版本。本次使用隔离副本。';editor.fill(text)
+                    text='并发验收的第二个材料版本。本次使用隔离副本 '+data.name+'。';editor.fill(text)
                     control=dialog.get_by_role('button',name='保存工程背景',exact=True)
                     write_status,denied=click_response(control,'POST')
                     proof['concurrent_write_status']=write_status
