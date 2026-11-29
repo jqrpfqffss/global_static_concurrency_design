@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 
@@ -44,8 +45,20 @@ def main():
     from ecra.scan_persistence import runtime
     from ecra.scan_store import EvidenceProvider
     out = managed_path(args.data/'scans'/args.scan)
-    evidence = managed_path(args.evidence)
-    evidence.mkdir(parents=True, exist_ok=True)
+    destination = args.evidence.resolve()
+    try:
+        destination.mkdir(parents=True)
+        evidence = destination
+    except FileExistsError:
+        if not destination.is_dir():
+            parser.error(f'无法保存本次复核验收记录，路径 {destination} 已是文件。请通过 --evidence 选择目录重试。')
+        try:
+            evidence = Path(tempfile.mkdtemp(prefix='ECRA-review-', dir=destination))
+        except OSError as exc:
+            parser.error(f'无法在 {destination} 创建本次复核验收目录，{exc}。请通过 --evidence 选择可写目录重试。')
+    except OSError as exc:
+        parser.error(f'无法创建复核验收目录 {destination}，{exc}。请通过 --evidence 选择可写目录重试。')
+    print(f'本次复核验收记录将保存至 {evidence}', flush=True)
     cfg = yaml.safe_load(args.config.read_text('utf-8-sig'))
     rows = runtime(out)['reviews']
     eligible = 'TECH_FAILED' if args.failed_only else 'PENDING'
@@ -79,14 +92,17 @@ def main():
     cfg['review'].update(enabled=True, command=[str(args.exe.resolve())], model=args.model, retries=0,
                          workers=args.workers or (min(2,len(selected)) if args.pause else 3), finding_ids=selected,
                          session_cleanup={'enabled': not args.pause})
-    session = args.data/'work/opencode-acceptance-session.json'
+    workspace = managed_path(args.data/'work')
+    workspace.mkdir(parents=True, exist_ok=True)
+    private_run = tempfile.TemporaryDirectory(prefix='opencode-acceptance-', dir=workspace)
+    session = Path(private_run.name)/'session.json'
     server = None
     log = None
     profile = None
     def start_server():
         nonlocal server, log, info, base
         session.unlink(missing_ok=True)
-        log = (evidence/('studio-'+str(len(result['stages']))+'.log')).open('wb')
+        log = (Path(private_run.name)/('studio-'+str(len(result['stages']))+'.log')).open('wb')
         server = subprocess.Popen([str(args.python), '-B', '-m', 'ecra.studio', '--no-browser',
             '--data-root', str(args.data), '--session-file', str(session)], cwd=args.engine, env=env,
             stdout=log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -121,7 +137,8 @@ def main():
             log_path = Path(log.name)
             log.close()
             raw = log_path.read_text('utf-8',errors='replace')
-            log_path.write_text(re.sub(r'(#session=)[A-Za-z0-9_-]+',r'\1<redacted>',raw),encoding='utf-8')
+            (evidence/log_path.name).write_text(re.sub(r'(#session=)[A-Za-z0-9_-]+',r'\1<redacted>',raw),encoding='utf-8')
+            log_path.unlink()
             log = None
     def profile_save():
         nonlocal profile
@@ -318,7 +335,10 @@ def main():
                         api('/tasks/'+task['id']+'/stop', {})
             except Exception:
                 pass
-        stop_server()
+        try:
+            stop_server()
+        finally:
+            private_run.cleanup()
 
 
 if __name__=='__main__':

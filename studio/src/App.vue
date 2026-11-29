@@ -63,6 +63,8 @@ watch([comment,handling],()=>{
 },{flush:'sync'})
 function leavingWithDrafts(event:BeforeUnloadEvent){if(drafts.size){event.preventDefault();event.returnValue=''}}
 const accesses = ref<any>(null), findings = ref<any>(null), staticFields = ref<any[]>([]), storage = ref<any>(null), fromCoverage=ref(false)
+const accessPageRequest = ref<symbol | null>(null)
+const accessPageError = ref('')
 const sourceLocation=ref<any>(null), split=ref(Number(localStorage.getItem('ecra-split'))||38)
 function resizeSplit(event:PointerEvent){const el=event.currentTarget as HTMLElement;if(event.type==='pointerdown')el.setPointerCapture(event.pointerId);if(event.buttons===1){const rect=el.parentElement!.getBoundingClientRect();split.value=Math.max(30,Math.min(46,100*(event.clientX-rect.left)/rect.width));localStorage.setItem('ecra-split',String(split.value))}}
 function splitKey(event:KeyboardEvent){if(['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();split.value=Math.max(30,Math.min(46,split.value+(event.key==='ArrowLeft'?-1:1)));localStorage.setItem('ecra-split',String(split.value))}}
@@ -300,17 +302,22 @@ async function loadSelection(item: any, remember=true) {
     rememberSelectionPosition(item)
     detailRevision.value='';detailError.value=''
     editing=null;selected.value=item;human.value=null;comment.value='';handling.value='TODO';draftWarning.value=''
-    staticFields.value=[];accesses.value=null;findings.value=null;sourceRef.value=null
+    staticFields.value=[];findings.value=null;sourceRef.value=null
+    if (!sameSelection) {
+      accessPageRequest.value=null
+      accessPageError.value=''
+      accesses.value=null
+    }
     // Only a different object starts at its default tab/location. Re-reading a
     // saved or externally updated object must preserve the user's evidence view.
     if(!sameSelection){sourceLocation.value={file:item.definition_file||'',line:item.definition_line||1};detailTab.value=item.ai_answer_count?'ai':'access'}
     try {
       const [review,fields,access,found,source]=await Promise.all([
         api(base+'/human?symbol_id='+symbol),api(base+'/nodes/'+item.node+'?limit=200'),
-        api(base+'/records/accesses?symbol_id='+symbol),api(base+'/records/findings?dataset=report&symbol_id='+symbol),
+        accesses.value ?? api(base+'/records/accesses?symbol_id='+symbol),api(base+'/records/findings?dataset=report&symbol_id='+symbol),
         api(base+'/source?file='+encodeURIComponent(item.definition_file||''))])
       if(generation!==selectionGeneration||scan.value!==id||detailScan.value!==subject||selected.value?.symbol_id!==item.symbol_id)return
-      human.value=review;staticFields.value=fields.items;accesses.value=access;findings.value=found;sourceRef.value=source
+      human.value=review;staticFields.value=fields.items;accesses.value??=access;findings.value=found;sourceRef.value=source
       const draft=drafts.get(subject,item.symbol_id),heads=headsKey(review)
       comment.value=draft?.comment||'';handling.value=draft?.handling||review.handling_status
       if(draft&&(draft.fingerprint!==review.fingerprint||draft.heads!==heads))draftWarning.value='草稿对应的证据或人工记录已变化。文字已保留，请重新核对后再确认。'
@@ -321,6 +328,24 @@ async function loadSelection(item: any, remember=true) {
       return
     }
     if(remember)await rememberList()
+}
+async function loadNextAccessPage() {
+  const page=accesses.value, subject=detailScan.value, symbol=selected.value?.symbol_id
+  if (!symbol || page?.next_offset == null || accessPageRequest.value) return
+  const request=Symbol()
+  accessPageRequest.value=request
+  accessPageError.value=''
+  const current=()=>accessPageRequest.value===request && accesses.value===page &&
+    detailScan.value===subject && selected.value?.symbol_id===symbol
+  try {
+    const next=await api('/scans/'+encodeURIComponent(subject)+'/records/accesses?symbol_id='+
+      encodeURIComponent(symbol)+'&offset='+page.next_offset)
+    if (current()) accesses.value={...next,items:[...page.items,...next.items]}
+  } catch (error:any) {
+    if (current()) accessPageError.value='从第 '+(page.next_offset+1)+' 条访问记录开始读取失败。'+error.message
+  } finally {
+    if (accessPageRequest.value===request) accessPageRequest.value=null
+  }
 }
 async function saveDecision(decision: string, undo = false) {
   await run(async () => {
@@ -615,7 +640,7 @@ onUnmounted(() => { document.removeEventListener('visibilitychange',visible);if(
             <DiffObject v-if="selected.diff_change" :scan="scan" :change="selected.diff_change"/></div><div class="detail-tabs" role="tablist" aria-label="证据分组"><button v-for="[id,title] in [['ai','OpenCode结论'],['access','时序与访问'],['relations','调用与保护'],['source','归档源码'],['history','人工历史']]" role="tab" :aria-selected="detailTab===id" @click="detailTab=id">{{ title }}</button></div>
             <div class="detail-evidence"><button v-if="selected.ai_answer_count&&detailTab!=='ai'" @click="detailTab='ai'">查看最新OpenCode结论</button><p v-if="!selected.requires_human_review" class="banner">该对象无需人工确认，已从人工待办中排除；原始证据与人工记录仍可查看。</p><SymbolAI v-if="detailTab==='ai'" :scan="detailScan" :symbol="selected.symbol_id" :revision="summary.result_revision" :poll-cycle="pollCycle" @source="openSource"/>
             <section v-show="detailTab==='access'" class="detail-group"><h3>潜在并发与判定条件</h3><p>展开静态理由查看成立前提；证据不足时保持未知。推断时序不是硬件采集。</p><FindingCard v-for="record in findings?.items" :key="record.node" :scan="detailScan" :node="record.node" :summary="record.summary" @source="openSource"/><p v-if="findings?.total===0">本对象没有独立finding；请核对变量覆盖状态。</p>
-            <h3>访问证据 · {{accesses?'共 '+accesses.total+' 项':'待同步'}}</h3><article v-for="record in accesses?.items" :key="record.ordinal" class="access-row"><strong>{{ label(record.summary.access_kind || '') }} · {{ record.summary.file }}:{{ record.summary.line }}</strong><p><EvidenceIdentity :scan="detailScan" kind="function" :id="record.summary.function_id"/> · {{ record.summary.expression || record.summary.source_text }}</p><button @click="openSource({file:record.summary.file,line:record.summary.line||1})">定位此访问代码</button><EvidenceNode :scan="detailScan" :node="record.node" :title="'完整访问 #'+(record.ordinal+1)"/></article><button v-if="accesses?.next_offset!==null && accesses?.next_offset!==undefined" @click="run(async()=>{ const next=await api(detailApi+'/records/accesses?symbol_id='+encodeURIComponent(selected.symbol_id)+'&offset='+accesses.next_offset); accesses={...next,items:[...accesses.items,...next.items]} })">继续读取访问</button></section>
+            <h3>访问证据 · {{accesses?'共 '+accesses.total+' 项':'待同步'}}</h3><article v-for="record in accesses?.items" :key="record.ordinal" class="access-row"><strong>{{ label(record.summary.access_kind || '') }} · {{ record.summary.file }}:{{ record.summary.line }}</strong><p><EvidenceIdentity :scan="detailScan" kind="function" :id="record.summary.function_id"/> · {{ record.summary.expression || record.summary.source_text }}</p><button @click="openSource({file:record.summary.file,line:record.summary.line||1})">定位此访问代码</button><EvidenceNode :scan="detailScan" :node="record.node" :title="'完整访问 #'+(record.ordinal+1)"/></article><p v-if="accessPageError" role="alert">{{accessPageError}}</p><button v-if="accesses?.next_offset != null" :disabled="accessPageRequest !== null" @click="loadNextAccessPage">{{accessPageRequest ? '正在读取访问…' : accessPageError ? '重试读取访问' : '继续读取访问'}}</button></section>
             <section v-show="detailTab==='relations'" class="detail-group"><h3>需要核对的调用与保护</h3><p class="muted">先核对谁访问、能否交错、保护是否覆盖；点击需要的部分查看。</p><details class="evidence-section"><summary>追溯调用入口 · 谁调用了这些访问函数</summary><CallTree :key="selected.symbol_id" :scan="detailScan" :symbol="selected.symbol_id"/></details><div v-for="item in usefulEvidence" :key="item.id" class="evidence-section"><p class="muted">{{evidenceHints[item.key]}}</p><EvidenceNode :scan="detailScan" :node="item.id" :title="field(item.key)"/></div><details class="advanced-evidence"><summary>更多技术证据与原始字段</summary><p class="muted">包含完整调用、别名、存储身份、空集合及未来字段；日常可先看判定理由与访问代码。</p><EvidenceNode :scan="detailScan" :node="selected.node" title="完整规范对象"/></details></section>
             <section v-if="detailTab==='source' && sourceLocation" class="detail-group"><SourceViewer :scan="detailScan" :file="sourceLocation.file" :line="sourceLocation.line"/></section>
             <section v-show="detailTab==='history'" class="detail-group"><h3>不可变确认历史 · {{human?human.history.length+' 个本轮事件':'待同步'}}</h3><section v-if="human?.prior_reviews?.length" class="banner warning"><h4>{{ human?.inherited ? '完整输入与事实未变，沿用原人工确认' : human?.conflict ? '来源确认存在冲突，请显式解决' : '旧扫描确认保留为历史，当前证据须重新确认' }}</h4><details v-for="prior in human.prior_reviews"><summary>旧扫描 {{prior.binding.scan_id}} · {{prior.events.length}} 个原始事件</summary><article v-for="event in prior.events" class="history-event"><strong>{{label(event.decision)}}</strong><p>{{event.reviewer}} · {{event.timestamp}} · {{event.device}}</p><p>{{event.comment}}</p><small>旧证据指纹 {{event.fingerprint}}</small></article></details></section><article v-for="event in human?.history" class="history-event"><strong>{{ label(event.decision) }} · {{ label(event.handling_status) }}</strong><p>{{ event.reviewer }} · {{ event.timestamp }} · {{ event.device }}</p><p>{{ event.comment }}</p><small>{{ event.event_id }}</small></article></section>
