@@ -10,10 +10,9 @@ from pathlib import Path
 from pathlib import PurePosixPath
 import shutil
 import sqlite3
-import time
 import uuid
 
-from .common import write_json
+from .common import publish_directory, write_json
 from .diff_review import DiffReviewEvidence
 from .storage_activity import DataActivity
 from .workspace import control_path, managed_root, no_links, studio_data_root
@@ -452,15 +451,10 @@ def transfer(source,destination,*,expected=None,resume=None,closed=False,progres
             _target(source,str(target))
             target.parent.mkdir(parents=True,exist_ok=True)
             if target.exists():target.rmdir()  # only the explicitly selected, still-empty directory
-            for attempt in range(6):
-                try:
-                    stage.rename(target)
-                    break
-                except PermissionError as exc:
-                    if getattr(exc,'winerror',None) not in {5,32,33} or attempt==5:raise
-                    if os.path.lexists(target):
-                        raise ValueError(f'搬迁目标在发布期间被占用: {target}') from exc
-                    time.sleep(.05*2**attempt)
+            try:
+                publish_directory(stage, target)
+            except FileExistsError as exc:
+                raise ValueError(f'搬迁目标在发布期间被占用: {target}') from exc
             item.update(state='COMPLETE',copied_files=count,total_bytes=total, verified_source=str(source),
                         verified_source_bytes=total, source_retained=True)
             write_json(journal,item);update('COMPLETE')

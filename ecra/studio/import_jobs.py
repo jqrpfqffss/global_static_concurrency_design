@@ -228,6 +228,8 @@ class ImportJobs:
             result = import_report(upload.path, self.data, progress=update)
             item.update(state='COMPLETE', stage='COMPLETE', message='导入完成，完整性已验证，可继续人工确认' if result.get('integrity_verified') else '导入完成，可继续人工确认',
                         scan_id=result['scan_id'], result=result)
+            if result.get('cleanup_warnings'):
+                item['message'] += '。' + '。'.join(result['cleanup_warnings'])
         except OperationCancelled as exc:
             item.update(state='CANCELLED', error=str(exc))
         except Exception as exc:

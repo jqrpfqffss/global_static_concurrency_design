@@ -12,7 +12,9 @@ import stat
 import tempfile
 import zipfile
 
+from .common import publish_directory
 from .human_reviews import ReviewStore
+from .import_staging import import_stage
 from .diff_review import DiffReviewEvidence
 from .path_io import ordinary_path
 from .scan_store import EvidenceProvider, connect_readonly, schema_for_version, SUPPORTED_VERSIONS
@@ -481,9 +483,9 @@ def import_report(package, data_root, *, max_bytes=128*1024**3, max_entries=1000
     work = no_links(data/'work'); work.mkdir(parents=True, exist_ok=True)
     # Also serialize CLI/legacy synchronous imports with background imports;
     # their manifest union must not race even though review transactions lock.
+    outcome = {}
     with DataActivity(data, exclusive=True, purpose='report-import'), \
-            tempfile.TemporaryDirectory(prefix='import-', dir=work) as folder, ExitStack() as resources:
-        stage = Path(folder)
+            import_stage(work, outcome) as stage, ExitStack() as resources:
         with zipfile.ZipFile(package) as zipped:
             members = zipped.infolist()
             if len(members)>max_entries or len({m.filename.casefold() for m in members}) != len(members):
@@ -615,7 +617,8 @@ def import_report(package, data_root, *, max_bytes=128*1024**3, max_entries=1000
                     pending=manifest_path.with_suffix('.rollback-pending')
                     pending.write_bytes(old_bytes);replace_file(pending,manifest_path)
                 raise
-            return dict(scan_id=binding['scan_id'], imported_events=imported, repeated=True, integrity_verified=True)
+            outcome.update(scan_id=binding['scan_id'], imported_events=imported, repeated=True, integrity_verified=True)
+            return outcome
         notify(dict(stage='PACKAGE_HASH', message='记录完整结果包校验摘要', completed=None, total=None, unit=None))
         origin = sha256(package, progress=progress)
         (stage/'manifest.json').write_text(json.dumps(dict(manifest, import_origin=origin), ensure_ascii=False, indent=2), encoding='utf-8')
@@ -623,8 +626,14 @@ def import_report(package, data_root, *, max_bytes=128*1024**3, max_entries=1000
         # Rename only a fully validated isolated directory; failures above
         # cannot alter any existing scan or human decision.
         notify(dict(stage='PUBLISH', message='发布完整性已验证的归档', completed=None, total=None, unit=None))
-        stage.rename(destination)
-        return dict(scan_id=binding['scan_id'], imported_events=len(events), repeated=False, integrity_verified=True)
+        try:
+            publish_directory(stage, destination)
+        except PermissionError as exc:
+            message = (f'无法发布已校验的导入批次 {destination}（{exc.strerror or exc}）。'
+                       '请释放文件占用或选择可写的数据位置后重试，原报告包可继续使用。')
+            raise PermissionError(exc.errno, message, str(destination), getattr(exc, 'winerror', None)) from exc
+        outcome.update(scan_id=binding['scan_id'], imported_events=len(events), repeated=False, integrity_verified=True)
+        return outcome
 
 
 @guarded_operation(lambda args:scan_data_root(args['scan_directory']))

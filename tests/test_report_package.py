@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -68,6 +69,107 @@ def test_exclusive_export_preserves_concurrent_winner(explicit_export, producer,
     assert target.read_bytes() == b'concurrent winner' and list(output.iterdir()) == [target]
     from ecra.workspace import control_path
     assert not list(control_path('report-exports').iterdir())
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='requires Windows directory sharing modes')
+@pytest.mark.parametrize('release_on_first_error', [True, False])
+def test_new_import_recovers_from_real_windows_directory_lock(explicit_export, monkeypatch,
+                                                           release_on_first_error):
+    import ctypes
+    from ctypes import wintypes
+
+    scan, event, output, engine = explicit_export
+    package = output/'source.ecra-report'
+    export_report(scan, package)
+    receiver = engine/'workspace/data-roots/receiver'
+    target = receiver/'scans'/scan.name
+    original_package = package.read_bytes()
+    original_database = (scan/'scan.db').read_bytes()
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                   wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    original_rename = Path.rename
+    attempts = []
+    errors = []
+    handle = None
+
+    def hold_validated_stage(message):
+        nonlocal handle
+        if message.get('stage') == 'PUBLISH':
+            stage, = (receiver/'work').glob('import-*')
+            # OPEN_EXISTING + FILE_FLAG_BACKUP_SEMANTICS opens the directory
+            # itself. Withhold FILE_SHARE_DELETE until Windows rejects rename.
+            handle = kernel.CreateFileW(str(stage), 0x1, 0x3, None, 3, 0x02000000, None)
+            assert handle != ctypes.c_void_p(-1).value, ctypes.get_last_error()
+
+    def observe_native_rename(path, destination):
+        nonlocal handle
+        if destination != target:
+            return original_rename(path, destination)
+        attempts.append(path)
+        try:
+            return original_rename(path, destination)
+        except PermissionError as error:
+            errors.append(error.winerror)
+            if release_on_first_error and handle is not None:
+                assert kernel.CloseHandle(handle)
+                handle = None
+            raise
+
+    monkeypatch.setattr(Path, 'rename', observe_native_rename)
+    try:
+        if release_on_first_error:
+            result = import_report(package, receiver, progress=hold_validated_stage)
+        else:
+            with pytest.raises(PermissionError, match='释放文件占用') as raised:
+                import_report(package, receiver, progress=hold_validated_stage)
+            assert str(target) in str(raised.value) and not target.exists()
+    finally:
+        if handle is not None:
+            kernel.CloseHandle(handle)
+    assert len(attempts) >= 2 and len(set(attempts)) == 1
+    assert errors and set(errors) <= {5, 32, 33}
+    if not release_on_first_error:
+        assert len(attempts) == 6
+        stage = attempts[0]
+        unrelated = stage/'later-user-file.txt'
+        unrelated.write_bytes(b'keep this file')
+        unrelated_receipt = receiver/'work/report-import-cleanup/import-user.json'
+        unrelated_receipt.write_bytes(b'{"format":"USER_NOTES"}')
+        result = import_report(package, receiver)
+        assert result['cleanup_warnings'] and unrelated.read_bytes() == b'keep this file'
+        unrelated.unlink()
+        assert import_report(package, receiver)['repeated']
+        assert not stage.exists() and list(unrelated_receipt.parent.glob('*.json')) == [unrelated_receipt]
+        assert unrelated_receipt.read_bytes() == b'{"format":"USER_NOTES"}'
+    assert result['integrity_verified'] and result['imported_events'] == 1
+    assert package.read_bytes() == original_package
+    with zipfile.ZipFile(package) as archive:
+        assert (target/'scan.db').read_bytes() == archive.read('scan.db')
+    assert (scan/'scan.db').read_bytes() == original_database
+    binding = EvidenceProvider(target/'scan.db').validate(deep=True)
+    assert ReviewStore(target/'reviews.db', binding).history() == [event]
+
+
+def test_new_import_keeps_directory_claimed_during_publication(explicit_export):
+    scan, _, output, engine = explicit_export
+    package = output/'source.ecra-report'
+    export_report(scan, package)
+    receiver = engine/'workspace/data-roots/receiver'
+    target = receiver/'scans'/scan.name
+    sentinel = target/'belongs-to-another-publisher.txt'
+
+    def occupy_target(message):
+        if message.get('stage') == 'PUBLISH':
+            target.mkdir()
+            sentinel.write_bytes(b'keep')
+
+    with pytest.raises(FileExistsError):
+        import_report(package, receiver, progress=occupy_target)
+    assert list(target.iterdir()) == [sentinel] and sentinel.read_bytes() == b'keep'
 
 
 class ReportPackageTests(unittest.TestCase):

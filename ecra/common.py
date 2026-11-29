@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import json
 import os
@@ -69,6 +70,20 @@ def replace_file(source, destination):
             return
         except PermissionError as exc:
             if getattr(exc, 'winerror', None) not in {5, 32, 33} or attempt == 4:
+                raise
+            time.sleep(0.05 * (2 ** attempt))
+
+
+def publish_directory(source, destination):
+    """Move one validated directory into an unused name, preserving the stage on retry."""
+    for attempt in range(6):
+        if os.path.lexists(destination):
+            raise FileExistsError(errno.EEXIST, '发布目标已存在', str(destination))
+        try:
+            source.rename(destination)
+            return
+        except PermissionError as exc:
+            if getattr(exc, 'winerror', None) not in {5, 32, 33} or attempt == 5:
                 raise
             time.sleep(0.05 * (2 ** attempt))
 
