@@ -23,9 +23,9 @@ def config_source(name):
     return None if name=='review_context.md' and not path.exists() else path
 
 
-def material_lock():
+def material_lock(*, exclusive=True):
     from ..storage_activity import DataActivity
-    return DataActivity(control_path('review-material-lock'),exclusive=True,purpose='api')
+    return DataActivity(control_path('review-material-lock'), exclusive=exclusive, purpose='api')
 
 
 def inspect_document(path,name):
@@ -86,7 +86,8 @@ def _describe():
 
 
 def describe():
-    with material_lock():return _describe()
+    with material_lock(exclusive=False):
+        return _describe()
 
 
 def save(data,payload):
@@ -142,7 +143,10 @@ def save(data,payload):
 
 def stage(profile,folder,*,retry=False):
     if retry:return _stage(profile,folder,retry=True)
-    with material_lock():return _stage(profile,folder)
+    # The snapshot writes only to this task's folder. Both source documents
+    # must stay at the same revision while other readers take their snapshots.
+    with material_lock(exclusive=False):
+        return _stage(profile,folder)
 
 
 def _stage(profile,folder,*,retry=False):
