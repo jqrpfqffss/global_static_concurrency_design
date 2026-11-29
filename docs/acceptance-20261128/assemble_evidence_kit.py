@@ -101,7 +101,7 @@ def main():
         with (docs/name).open(encoding='utf-8-sig',newline='') as source:
             rows=list(csv.DictReader(source))
         reference_columns = [key for key in rows[0] if
-                             key in ('证据位置', '历次证据') or key.endswith('逐控件证据')]
+                             key in ('证据位置', '历次证据', '历史 R13 证据') or key.endswith('逐控件证据')]
         for r in rows:
             for column in reference_columns:
                 r[column]='；'.join(select(it) for it in r[column].split('；') if it)
