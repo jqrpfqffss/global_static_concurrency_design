@@ -1,7 +1,5 @@
 """Recover a real whole-directory copy after a private NTFS file was held open."""
 import argparse
-import ctypes
-from ctypes import wintypes
 from pathlib import Path
 import hashlib
 import json
@@ -13,6 +11,7 @@ import time
 from urllib.parse import urlsplit
 import uuid
 from playwright.sync_api import expect, sync_playwright
+from verify_transfer_record_refresh import check_record_refresh, locked
 
 
 def main():
@@ -24,16 +23,6 @@ def main():
     sys.path.insert(0,str(args.scripts.resolve(strict=True)))
     from validate_release_workflow import studio
     from validate_workspace_copy_ui import evidence_state
-    from contextlib import contextmanager
-    @contextmanager
-    def locked(path):
-        k=ctypes.WinDLL('kernel32',use_last_error=True)
-        k.CreateFileW.argtypes=[wintypes.LPCWSTR,wintypes.DWORD,wintypes.DWORD,wintypes.LPVOID,wintypes.DWORD,wintypes.DWORD,wintypes.HANDLE]
-        k.CreateFileW.restype=wintypes.HANDLE;k.CloseHandle.argtypes=[wintypes.HANDLE]
-        handle=k.CreateFileW(str(path),0x80000000,0,None,3,0x80,None)
-        if handle==wintypes.HANDLE(-1).value:raise ctypes.WinError(ctypes.get_last_error())
-        try:yield
-        finally:k.CloseHandle(handle)
     folder=args.evidence.resolve()
     try:folder.mkdir(parents=True)
     except FileExistsError:folder=Path(tempfile.mkdtemp(prefix='ECRA-transfer-',dir=folder))
@@ -87,6 +76,8 @@ def main():
                     expect(panel.get_by_role('button',name='重新校验并恢复复制')).to_be_visible(timeout=60000)
                     page.screenshot(path=folder/'01-locked-file-recovery-available.png')
                 record['failed']={k:failed.get(k) for k in ['id','state','journal','error','copied_files','total_files']};save()
+                check_record_refresh(page, api, engine, failed, folder, record)
+                save()
             with studio(engine,service,folder) as (url,api):
                 panel=openpanel(url)
                 panel.get_by_label('从旧 Studio 数据目录迁移').check()

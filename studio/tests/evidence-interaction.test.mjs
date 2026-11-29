@@ -19,6 +19,58 @@ function componentFunctions(file, names, values = {}) {
   return context
 }
 
+test('transfer polling recovers the same durable job after a temporary read failure', async () => {
+  const responses = [
+    { id: 'owner', state: 'UNREADABLE' },
+    { id: 'owner', state: 'FAILED', journal: 'verified-journal' },
+  ]
+  const calls = []
+  const job = { value: { id: 'owner', state: 'COPYING' } }
+  const ui = componentFunctions('DataRootTransfer.vue', ['active', 'poll', 'refreshRecord'], {
+    job, alive: true, unreadableReads: 0, readingRecord: { value: false },
+    timer: null, setTimeout() {}, error: { value: '' }, async read() {},
+    async api(path, method) { calls.push([path, method]); return responses.shift() },
+  })
+  await ui.poll()
+  assert.equal(job.value.state, 'UNREADABLE')
+  assert.equal(job.value.journal, undefined)
+  await ui.poll()
+  assert.equal(job.value.journal, 'verified-journal')
+  await ui.poll()
+  assert.deepEqual(calls, [['/data-transfers/owner', undefined], ['/data-transfers/owner', undefined]])
+})
+
+test('persistently unreadable transfer records stop polling and remain manually readable', async () => {
+  let reads = 0
+  const job = { value: { id: 'owner', state: 'UNREADABLE' } }
+  const ui = componentFunctions('DataRootTransfer.vue', ['active', 'poll', 'refreshRecord'], {
+    job, alive: true, unreadableReads: 0, readingRecord: { value: false },
+    timer: null, setTimeout() {}, error: { value: '' }, async read() {},
+    async api() { return { id: 'owner', state: ++reads <= 3 ? 'UNREADABLE' : 'COMPLETE' } },
+  })
+  for (let index = 0; index < 6; index++) await ui.poll()
+  assert.equal(reads, 3)
+  assert.equal(job.value.state, 'UNREADABLE')
+  await ui.refreshRecord()
+  assert.equal(job.value.state, 'COMPLETE')
+})
+
+test('a late transfer refresh cannot replace the selected history entry', async () => {
+  let answer
+  const job = { value: { id: 'original', state: 'UNREADABLE' } }
+  const ui = componentFunctions('DataRootTransfer.vue', ['active', 'refreshRecord'], {
+    job, alive: true, unreadableReads: 0, readingRecord: { value: false },
+    error: { value: '' }, read() { assert.fail('A stale record refreshed the selected history') },
+    api() { return new Promise(resolve => { answer = resolve }) },
+  })
+  const pending = ui.refreshRecord()
+  job.value = { id: 'selected', state: 'FAILED' }
+  answer({ id: 'original', state: 'COMPLETE' })
+  await pending
+  assert.equal(job.value.id, 'selected')
+  assert.equal(job.value.state, 'FAILED')
+})
+
 test('terminal scan tasks do not retain the preflight handoff status', () => {
   const state = componentFunctions('TaskCenter.vue', ['running', 'preflightNotice'])
   const task = { mode: 'scan', preflight: { passed: true }, progress_kind: 'TU_EXTRACTION', published: true }

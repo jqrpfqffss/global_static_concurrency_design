@@ -6,6 +6,8 @@ const props=defineProps<{currentRoot:string,workspace:string,legacySource:string
 const emit=defineEmits<{activate:[path:string]}>()
 const source=ref(props.legacySource||''),target=ref(props.workspace+'/data-roots/legacy'),restore=ref(Boolean(props.legacySource)),closed=ref(false),plan=ref<any>(null),job=ref<any>(null),history=ref<any[]>([]),working=ref(false),error=ref(''),browser=ref<'source'|'target'|null>(null)
 let timer:any=null,alive=true
+const readingRecord=ref(false)
+let unreadableReads=0
 const names:Record<string,string>={UNREADABLE:'复制记录无法读取',RUNNING:'准备复制',COPYING:'复制并校验文件',VALIDATING:'校验数据库与人工历史',PUBLISHING:'发布已校验副本',COMPLETE:'复制完成',FAILED:'失败，原数据保留',INTERRUPTED:'已中断，可重新校验后恢复'}
 function state(value:string){return names[value]||'未识别状态：'+value}
 function active(value:any){return value&&['RUNNING','COPYING','VALIDATING','PUBLISHING'].includes(value.state)}
@@ -14,7 +16,31 @@ async function read(){history.value=(await api('/data-transfers')).items;if(!job
 async function check(){working.value=true;error.value='';plan.value=null;try{plan.value=await api('/data-transfers/preview','POST',{source:restore.value?source.value:props.currentRoot,target:target.value,closed:closed.value})}catch(e:any){error.value=e.message}finally{working.value=false}}
 async function start(){if(!plan.value)return;working.value=true;error.value='';try{const value=await api('/data-transfers','POST',{source:plan.value.source,target:plan.value.target,revision:plan.value.revision,closed:closed.value});job.value=await api('/data-transfers/'+value.id);plan.value=null}catch(e:any){error.value=e.message}finally{working.value=false}}
 async function resume(value:any){working.value=true;error.value='';try{const result=await api('/data-transfers/'+encodeURIComponent(value.id)+'/resume','POST',{closed:closed.value});job.value=await api('/data-transfers/'+result.id)}catch(e:any){error.value=e.message}finally{working.value=false}}
-async function poll(){if(!alive)return;try{if(active(job.value)){job.value=await api('/data-transfers/'+job.value.id);if(!active(job.value))await read()}}catch(e:any){error.value=e.message}finally{if(alive)timer=setTimeout(poll,800)}}
+async function refreshRecord(){
+  const id=job.value?.id
+  if(!id||readingRecord.value)return
+  readingRecord.value=true
+  try{
+    const record=await api('/data-transfers/'+encodeURIComponent(id))
+    if(!alive||job.value?.id!==id)return
+    unreadableReads=record.state==='UNREADABLE'?unreadableReads+1:0
+    job.value=record
+    error.value=''
+    if(!active(record)&&record.state!=='UNREADABLE')await read()
+  }catch(e:any){
+    if(alive&&job.value?.id===id){
+      if(job.value.state==='UNREADABLE')unreadableReads++
+      error.value=e.message
+    }
+  }finally{readingRecord.value=false}
+}
+async function poll(){
+  if(!alive)return
+  try{
+    if(active(job.value)||(job.value?.state==='UNREADABLE'&&unreadableReads<3))await refreshRecord()
+  }finally{if(alive)timer=setTimeout(poll,800)}
+}
+watch(()=>job.value?.id,()=>{unreadableReads=0})
 watch([source,target,restore,closed],()=>{plan.value=null})
 onMounted(async()=>{try{await read()}catch(e:any){error.value=e.message}void poll()})
 onUnmounted(()=>{alive=false;if(timer)clearTimeout(timer)})
@@ -38,7 +64,9 @@ onUnmounted(()=>{alive=false;if(timer)clearTimeout(timer)})
     <p>旧副本仍占用空间。核对新目录中的历史后，可在文件资源管理器中手动清理已验证的旧目录 {{job.result?.verified_source || job.source}}（已复制文件的逻辑容量 {{bytes(job.result?.verified_source_bytes || job.total_bytes)}}）。</p>
     <button :disabled="working||busy" @click="emit('activate',job.target)">选择新副本作为启动数据目录</button>
    </template>
-   <p v-if="job.error" role="alert">{{job.error}}</p><button v-if="['FAILED','INTERRUPTED','PUBLISHING'].includes(job.state)&&job.journal" :disabled="working||busy" @click="resume(job)">重新校验并恢复复制</button>
+   <p v-if="job.error" role="alert">{{job.error}}</p>
+   <button v-if="job.state==='UNREADABLE'" :disabled="working||busy||readingRecord" @click="refreshRecord">重新读取复制记录</button>
+   <button v-if="['FAILED','INTERRUPTED','PUBLISHING'].includes(job.state)&&job.journal" :disabled="working||busy" @click="resume(job)">重新校验并恢复复制</button>
   </section>
   <p v-if="error" class="banner error" role="alert">整套复制未完成：{{error}}</p>
   <details v-if="history.length"><summary>复制与恢复历史（{{history.length}} 项）</summary><article v-for="item in history" :key="item.id"><p>{{item.started}} · {{state(item.state)}}</p><p class="identity">{{item.source}} → {{item.target}}</p><button @click="job=item" :disabled="active(job)||working">查看此操作</button></article></details>
