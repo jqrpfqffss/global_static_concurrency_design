@@ -14,6 +14,8 @@ from ..operation_progress import OperationCancelled
 from ..report_package import export_report, export_delta, IDENTITY
 from ..storage_activity import DataActivity, DataBusy
 from ..workspace import no_links
+from .export_scratch import ExportScratch
+from .job_progress import archive_progress
 
 
 ACTIVE = {'RUNNING', 'CANCELLING'}
@@ -30,11 +32,16 @@ class ExportJobs:
         with self.connect() as conn:
             conn.execute('CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, started TEXT, state TEXT, payload TEXT)')
         try:
-            with DataActivity(self.data, exclusive=True, purpose='export-job'):
+            with DataActivity(self.data), DataActivity(self.data, exclusive=True, purpose='export-job'):
                 with self.connect() as conn:
-                    for ident, raw in conn.execute("SELECT id,payload FROM jobs WHERE state IN ('RUNNING','CANCELLING')").fetchall():
-                        item = json.loads(raw)
+                    unfinished = conn.execute("SELECT payload FROM jobs WHERE state IN ('RUNNING','CANCELLING')"
+                                              " OR json_type(payload,'$.scratch_owner')='text'").fetchall()
+                for (raw,) in unfinished:
+                    item = json.loads(raw)
+                    if item['state'] in ACTIVE:
                         item.update(state='INTERRUPTED', error='上次导出服务已退出，请重新导出；原扫描与人工记录保留。')
+                    self._clean_scratch(item)
+                    with self.connect() as conn:
                         self.save(conn, item)
         except DataBusy:
             pass
@@ -61,20 +68,34 @@ class ExportJobs:
             row = conn.execute('SELECT payload FROM jobs WHERE id=?', (ident,)).fetchone()
         if row is None:
             raise ValueError('导出任务不存在')
-        return self._view(row[0])
+        return self._view(json.loads(row[0]))
 
     def history(self):
         with self.connect() as conn:
-            return dict(items=[self._view(row[0]) for row in conn.execute('SELECT payload FROM jobs ORDER BY started DESC LIMIT 20')])
+            return dict(items=[self._view(json.loads(row[0])) for row in conn.execute('SELECT payload FROM jobs ORDER BY started DESC LIMIT 20')])
 
-    def _view(self, raw):
-        item = json.loads(raw)
+    def _view(self, saved):
+        item = dict(saved)
+        item.pop('scratch_owner', None)
+        if item.get('cleanup_warning'):
+            item['message'] = item['message'] + '。' + item['cleanup_warning']
         if item['state'] == 'COMPLETE':
             extension = '.ecra-report' if item['kind'] == 'full' else '.ecra-review-delta'
             name = item['id'] + extension
             if item['result']['filename'] == name and IDENTITY.fullmatch(item['id']):
                 item['result']['path'] = str(no_links(self.data/'exports'/name))
         return item
+
+    def _clean_scratch(self, item):
+        if 'scratch_owner' not in item:
+            return
+        try:
+            ExportScratch(self.data/'exports', item['id'], item['scratch_owner']).clean()
+        except (OSError, ValueError, TypeError) as exc:
+            item['cleanup_warning'] = f'清理本任务暂存文件时遇到问题，下次打开会重试。{exc}'
+        else:
+            item.pop('scratch_owner')
+            item.pop('cleanup_warning', None)
 
     def start(self, scan, *, kind='full', compression='deflate'):
         if not isinstance(kind, str) or kind not in {'full', 'delta'}:
@@ -103,7 +124,7 @@ class ExportJobs:
                 item = dict(id=ident, scan_id=scan.name, kind=kind, compression=compression,
                             started=datetime.now(timezone.utc).isoformat(), state='RUNNING',
                             stage='PREPARING', message='准备导出完整归档' if kind == 'full' else '准备导出人工确认增量',
-                            completed=None, total=None, unit=None, elapsed_seconds=0)
+                            completed=None, total=None, unit=None, elapsed_seconds=0, scratch_owner=uuid.uuid4().hex)
                 with self.connect() as conn:
                     self.save(conn, item)
                 thread = threading.Thread(target=self.run, args=(scan, item, leases), daemon=True)
@@ -112,43 +133,31 @@ class ExportJobs:
             except BaseException:
                 leases.close()
                 raise
-        return dict(item)
+        return self._view(item)
 
     def run(self, scan, item, leases):
         started = time.monotonic()
-        last_write = 0
-        progress_lock = threading.Lock()
-
+        progress = archive_progress(self, item, started, '服务退出，导出已停止；原扫描与人工记录保留。',
+                                    '已取消导出；原扫描与人工记录保留。')
+        scratch = None
         def update(changes):
-            with progress_lock:
-                write_progress(changes)
-
-        def write_progress(changes):
-            nonlocal last_write
-            old_stage = item['stage']
-            item.update(changes)
-            now = time.monotonic()
-            if self.stopping.is_set():
-                raise OperationCancelled('服务退出，导出已停止；原扫描与人工记录保留。')
-            if now-last_write < .5 and item['stage'] == old_stage:
-                return
-            with self.connect() as conn:
-                conn.execute('BEGIN IMMEDIATE')
-                current = conn.execute('SELECT state FROM jobs WHERE id=?', (item['id'],)).fetchone()
-                if current and current[0] == 'CANCELLING':
-                    raise OperationCancelled('已取消导出；原扫描与人工记录保留。')
-                item['elapsed_seconds'] = round(now-started, 1)
-                self.save(conn, item)
-            last_write = now
+            if scratch is not None and ('stage' in changes or changes.get('unit') == 'pages'):
+                scratch.observe_databases()
+            progress(changes)
 
         try:
             exports = no_links(self.data/'exports'); exports.mkdir(exist_ok=True)
             name = item['id'] + ('.ecra-report' if item['kind'] == 'full' else '.ecra-review-delta')
             target = exports/name
+            scratch = ExportScratch(exports, item['id'], item['scratch_owner'])
+            if not scratch.create():
+                # Some filesystems do not return persistent file identities. Use the
+                # ordinary export path there and retain unproven files after a crash.
+                scratch = None
             if item['kind'] == 'full':
-                export_report(scan, target, compression=item['compression'], progress=update)
+                export_report(scan, target, compression=item['compression'], progress=update, scratch=scratch)
             else:
-                export_delta(scan, target, progress=update)
+                export_delta(scan, target, progress=update, scratch=scratch)
             result = dict(path=str(target), download='/api/download/'+name, filename=name, bytes=target.stat().st_size)
             if item['kind'] == 'full':
                 with zipfile.ZipFile(target) as archive:
@@ -164,6 +173,7 @@ class ExportJobs:
             except OSError:
                 pass
         finally:
+            self._clean_scratch(item)
             item['elapsed_seconds'] = round(time.monotonic()-started, 1)
             try:
                 with self.connect() as conn:
@@ -183,7 +193,7 @@ class ExportJobs:
             if item['state'] in ACTIVE:
                 item.update(state='CANCELLING', message='正在安全取消导出')
                 self.save(conn, item)
-        return item
+        return self._view(item)
 
     def close(self):
         with self.lock:

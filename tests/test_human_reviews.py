@@ -1,8 +1,13 @@
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import sqlite3
 import tempfile
+import threading
 import unittest
+from unittest.mock import patch
 
+from ecra import human_reviews
 from ecra.human_reviews import ReviewConflict, ReviewStore
 
 
@@ -17,6 +22,44 @@ class HumanReviewTests(unittest.TestCase):
     def append(self, store=None, **kwargs):
         return (store or self.a).append('canonical::state', 'full-evidence', reviewer='工程师声明',
             decision=kwargs.pop('decision', 'CONFIRMED_RISK'), **kwargs)
+
+    def test_failed_schema_creation_and_wrong_binding_leave_no_partial_upgrade(self):
+        path = Path(self.tmp.name) / 'interrupted.db'
+        with patch.object(human_reviews, 'SCHEMA', human_reviews.SCHEMA + 'SELECT * FROM unavailable;'):
+            with self.assertRaises(sqlite3.OperationalError):
+                ReviewStore(path, self.binding)
+        with closing(sqlite3.connect(path)) as conn, conn:
+            self.assertEqual(conn.execute('SELECT name FROM sqlite_master').fetchall(), [])
+            conn.executescript(human_reviews.HUMAN_SCHEMA)
+            conn.execute('INSERT INTO binding VALUES (1,?,?,?,?)', tuple(self.binding.values()))
+            before = conn.execute('SELECT type,name,sql FROM sqlite_master ORDER BY name').fetchall()
+        with self.assertRaisesRegex(ValueError, '不属于'):
+            ReviewStore(path, dict(self.binding, facts_hash='different'))
+        with closing(sqlite3.connect(path)) as conn, conn:
+            self.assertEqual(conn.execute('SELECT type,name,sql FROM sqlite_master ORDER BY name').fetchall(), before)
+        correct = ReviewStore(path, self.binding)
+        self.append(correct)
+        self.assertEqual(len(ReviewStore(path, self.binding).history()), 1)
+
+    def test_racing_first_open_binds_exactly_one_complete_schema(self):
+        path = Path(self.tmp.name) / 'competing.db'
+        ready = threading.Barrier(2)
+        def bind(project):
+            ready.wait(timeout=10)
+            try:
+                ReviewStore(path, dict(self.binding, project_id=project))
+            except ValueError as exc:
+                self.assertIn('不属于', str(exc))
+                return None
+            return project
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            owners = [value for value in pool.map(bind, ('north', 'south')) if value]
+        self.assertEqual(len(owners), 1)
+        with closing(sqlite3.connect(path)) as conn, conn:
+            self.assertEqual(conn.execute('SELECT project_id FROM binding').fetchall(), [(owners[0],)])
+        store = ReviewStore(path, dict(self.binding, project_id=owners[0]))
+        self.append(store)
+        self.assertEqual(len(store.history()), 1)
 
     def test_safe_requires_basis_and_accepting_risk_is_separate(self):
         with self.assertRaisesRegex(ValueError, '依据'):

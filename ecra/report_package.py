@@ -1,5 +1,5 @@
 """Versioned ZIP64 result packages; validate in isolation before publication."""
-from contextlib import closing, ExitStack, nullcontext
+from contextlib import closing, contextmanager, ExitStack, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -179,6 +179,14 @@ def validate_objects(directory, manifest, *, max_raw_bytes=128*1024**3, progress
     from pathlib import PurePosixPath
     import gzip
     directory = Path(directory)
+    def checked(entries, total, message):
+        if progress:
+            progress(dict(message=message, completed=0, total=total, unit='objects'))
+        for count, entry in enumerate(entries, 1):
+            yield entry
+            if progress:
+                progress(dict(completed=count))
+
     indices=manifest.get('audit_indices',[])
     if not isinstance(indices,list) or any(not isinstance(value,str) for value in indices):
         raise ValueError('审计索引列表无效')
@@ -191,7 +199,8 @@ def validate_objects(directory, manifest, *, max_raw_bytes=128*1024**3, progress
         index = json.loads(index_path.read_text(encoding='utf-8'))
         if index.get('version') != 1 or not isinstance(index.get('files'),dict):
             raise ValueError('审计索引版本未知')
-        for name, record in index['files'].items():
+        indexed = index['files']
+        for name, record in checked(indexed.items(), len(indexed), '校验审计索引的证据文件 ' + index_hash[:12]):
             path = PurePosixPath(name)
             if (path.is_absolute() or '..' in path.parts or '\\' in name or ':' in name
                     or not isinstance(record,dict) or not OBJECT.fullmatch('evidence/'+str(record.get('sha256','')))):
@@ -203,9 +212,16 @@ def validate_objects(directory, manifest, *, max_raw_bytes=128*1024**3, progress
     # Query scalar reference fields only; source text is never loaded here.
     with closing(connect_readonly(database or directory/'scan.db')) as conn:
         from .scan_store import _decode
+        def children(parent, message):
+            rows = conn.execute('SELECT child FROM edges WHERE parent=? ORDER BY ordinal', (parent,))
+            if not progress:
+                return rows
+            total = conn.execute('SELECT count(*) FROM edges WHERE parent=?', (parent,)).fetchone()[0]
+            return checked(rows, total, message)
+
         legacy = conn.execute("SELECT e.child FROM roots r JOIN edges e ON e.parent=r.node WHERE r.name='provenance' AND e.key='legacy_inputs'").fetchone()
         if legacy:
-            for (node,) in conn.execute('SELECT child FROM edges WHERE parent=? ORDER BY ordinal',(legacy[0],)):
+            for (node,) in children(legacy[0], '核对旧归档的原文件记录'):
                 fields = {key:_decode(kind,value) for key,kind,value in conn.execute(
                     "SELECT e.key,n.kind,n.value FROM edges e JOIN nodes n ON n.id=e.child WHERE e.parent=? "
                     "AND e.key IN ('file','sha256','size','disposition') AND n.kind NOT IN ('object','list')",(node,))}
@@ -226,7 +242,7 @@ def validate_objects(directory, manifest, *, max_raw_bytes=128*1024**3, progress
         root = conn.execute("SELECT e.child FROM roots r JOIN edges e ON e.parent=r.node WHERE r.name='provenance' AND e.key='archived_sources'").fetchone()
         if root is None:
             return
-        for (node,) in conn.execute('SELECT child FROM edges WHERE parent=? ORDER BY ordinal', (root[0],)):
+        for (node,) in children(root[0], '核对归档源码记录及原始字节'):
             fields = {key:_decode(kind,value) for key,kind,value in conn.execute(
                 "SELECT e.key,n.kind,n.value FROM edges e JOIN nodes n ON n.id=e.child WHERE e.parent=? AND e.key IN ('raw_object','codec','sha256','size')", (node,))}
             if 'raw_object' not in fields:
@@ -279,8 +295,17 @@ def _published_scan_hash(manifest, binding, version):
     return expected
 
 
+@contextmanager
+def _export_files(destination, prefix, scratch):
+    if scratch is not None:
+        yield scratch.reserve
+    else:
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=destination.parent) as folder:
+            yield Path(folder).joinpath
+
+
 @guarded_operation(lambda args:scan_data_root(args['scan_directory']))
-def export_report(scan_directory, destination, *, compression='compact', progress=None):
+def export_report(scan_directory, destination, *, compression='compact', progress=None, scratch=None):
     if not isinstance(compression,str) or compression not in {'compact','deflate'}:
         raise ValueError('完整包压缩只支持 compact（省空间）或 deflate（快速）')
     from .workspace import managed_path
@@ -291,8 +316,7 @@ def export_report(scan_directory, destination, *, compression='compact', progres
     destination.parent.mkdir(parents=True, exist_ok=True)
     local_manifest = source/'manifest.json'
     local = json.loads(local_manifest.read_text(encoding='utf-8')) if local_manifest.is_file() else {}
-    with tempfile.TemporaryDirectory(prefix='ecra export ', dir=destination.parent) as folder, ExitStack() as static_lock:
-        stage = Path(folder)
+    with _export_files(destination, 'ecra export ', scratch) as stage_file, ExitStack() as static_lock:
         notify(dict(stage='PREPARING', message='核对扫描归档与导出范围', completed=None, total=None, unit=None))
         locked = static_lock.enter_context(closing(connect_readonly(source/'scan.db')))
         locked.execute('BEGIN')
@@ -315,7 +339,7 @@ def export_report(scan_directory, destination, *, compression='compact', progres
         else:
             static_lock.close()
             expected_static = None
-            static = stage/'scan.db'
+            static = stage_file('scan.db')
             notify(dict(stage='SNAPSHOT', message='建立静态数据库一致快照', completed=0, total=None, unit='pages'))
             snapshot(source/'scan.db', static, check_integrity=False, progress=progress)
             notify(dict(stage='VERIFY_DATABASE', message='完整校验未封存的静态快照', completed=None, total=None, unit=None))
@@ -325,18 +349,21 @@ def export_report(scan_directory, destination, *, compression='compact', progres
             provider = EvidenceProvider(static)
             binding = provider.validate(deep=True, progress=progress)
         notify(dict(stage='REVIEWS', message='保存并核对人工确认与审计记录', completed=None, total=None, unit=None))
-        snapshot(source/'reviews.db', stage/'reviews.db', progress=progress)
-        events = _review_events(stage/'reviews.db', binding)
+        review_copy = stage_file('reviews.db')
+        snapshot(source/'reviews.db', review_copy, progress=progress)
+        events = _review_events(review_copy, binding)
         # Validate all original immutable events in a fresh trusted schema.
-        check = ReviewStore(stage/'check.db', binding)
-        copy_prior_decisions(stage/'reviews.db',stage/'check.db',provider)
+        notify(dict(stage='REVIEW_LINEAGE', message='核对人工意见来源、事件关系和复核收据', completed=None, total=None, unit=None))
+        check_file = stage_file('check.db')
+        check = ReviewStore(check_file, binding)
+        copy_prior_decisions(review_copy,check_file,provider)
         check.merge(events, fingerprint_for=DiffReviewEvidence(source, provider, progress=progress).fingerprint)
-        copy_ai_receipts(stage/'reviews.db', stage/'check.db')
+        copy_ai_receipts(review_copy, check_file)
         from .scan_persistence import result_revision
-        with closing(sqlite3.connect(stage/'check.db')) as conn:
+        with closing(sqlite3.connect(check_file)) as conn:
             exported_revision = result_revision(conn)
         exported_at = datetime.now(timezone.utc).isoformat()
-        files = {'scan.db': static, 'reviews.db': stage/'reviews.db'}
+        files = {'scan.db': static, 'reviews.db': review_copy}
         evidence = source/'evidence'
         notify(dict(stage='EVIDENCE', message='校验归档源码与全部证据对象', completed=None, total=None, unit=None))
         if evidence.exists():
@@ -363,10 +390,11 @@ def export_report(scan_directory, destination, *, compression='compact', progres
                 manifest['audit_indices']=local['audit_indices']
         validate_objects(source, manifest, progress=progress, database=static)
         from .review_archive import validate_event_archives
-        validate_event_archives(source, stage/'reviews.db', progress=progress, package_files=files)
+        notify(dict(stage='REVIEW_EVIDENCE', message='核对复核事件、收据与所引用的文件', completed=None, total=None, unit=None))
+        validate_event_archives(source, review_copy, progress=progress, package_files=files)
         from .review_archive import package_manual_exports
-        package_manual_exports(source, stage/'reviews.db', stage, files, manifest)
-        archive = stage/'result.pending'
+        package_manual_exports(source, review_copy, stage_file, files, manifest)
+        archive = stage_file('result.pending')
         def encode(compact):
             total=sum(path.stat().st_size for path in files.values()); completed=0
             notify(dict(stage='COMPRESS', message='打包并核对完整扫描数据' + ('（省空间模式）' if compact else '（快速模式）'), completed=0, total=total, unit='bytes'))
@@ -568,7 +596,7 @@ def import_report(package, data_root, *, max_bytes=128*1024**3, max_entries=1000
 
 
 @guarded_operation(lambda args:scan_data_root(args['scan_directory']))
-def export_delta(scan_directory, destination, *, progress=None):
+def export_delta(scan_directory, destination, *, progress=None, scratch=None):
     from .workspace import managed_path
     source, destination = no_links(scan_directory), managed_path(destination, label='人工确认增量保存路径')
     provider = EvidenceProvider(source/'scan.db')
@@ -584,14 +612,17 @@ def export_delta(scan_directory, destination, *, progress=None):
             payload['prior_decisions']=prior
     # Validate the same lineage that the receiving computer will require.
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='ecra delta check ', dir=destination.parent) as folder:
-        check=ReviewStore(Path(folder)/'reviews.db',binding)
+    if progress:
+        progress(dict(stage='REVIEWS', message='核对人工确认增量的事件和来源', completed=None, total=None, unit=None))
+    with _export_files(destination, 'ecra delta ', scratch) as stage_file:
+        check=ReviewStore(stage_file('reviews.db'),binding)
         with check.connection() as conn:
             copy_prior_rows(payload.get('prior_decisions',[]),conn,provider)
             check.merge(events,fingerprint_for=DiffReviewEvidence(source, provider, progress=progress).fingerprint,_connection=conn)
-    with tempfile.TemporaryDirectory(prefix='ecra delta ', dir=destination.parent) as folder:
-        temp = Path(folder)/'delta.pending'
+        temp = stage_file('delta.pending')
         temp.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding='utf-8')
+        if progress:
+            progress(dict(stage='PUBLISH', message='发布已核对的人工确认增量', completed=None, total=None, unit=None))
         os.link(temp, destination)
     return dict(events=len(events), scan_id=binding['scan_id'])
 

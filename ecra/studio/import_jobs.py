@@ -16,6 +16,7 @@ from ..operation_progress import OperationCancelled
 from ..report_package import import_report
 from ..storage_activity import DataActivity, DataBusy
 from ..workspace import no_links
+from .job_progress import archive_progress
 
 
 ACTIVE = {'UPLOADING', 'RUNNING', 'CANCELLING'}
@@ -156,7 +157,7 @@ class ImportJobs:
                 raise OperationCancelled('已取消导入上传；已有扫描与人工记录保留。')
             upload.item.update(completed=completed, elapsed_seconds=round(now-upload.started, 1))
             self.save(conn, upload.item)
-        upload.last_write = now
+        upload.last_write = time.monotonic()
 
     def finish_upload(self, upload, completed):
         # The flushed upload is published to the worker in one transaction.
@@ -217,27 +218,8 @@ class ImportJobs:
 
     def run(self, upload):
         item = upload.item
-        last_write = 0
-        progress_lock = threading.Lock()
-
-        def update(changes):
-            nonlocal last_write
-            with progress_lock:
-                old_stage = item['stage']
-                item.update(changes)
-                now = time.monotonic()
-                if self.stopping.is_set():
-                    raise OperationCancelled('服务退出，导入已停止；已有扫描与人工记录保留。')
-                if now-last_write < .5 and item['stage'] == old_stage:
-                    return
-                with self.connect() as conn:
-                    conn.execute('BEGIN IMMEDIATE')
-                    current = conn.execute('SELECT state FROM jobs WHERE id=?', (item['id'],)).fetchone()
-                    if current and current[0] == 'CANCELLING':
-                        raise OperationCancelled('已取消导入；已有扫描与人工记录保留。')
-                    item['elapsed_seconds'] = round(now-upload.started, 1)
-                    self.save(conn, item)
-                last_write = now
+        update = archive_progress(self, item, upload.started, '服务退出，导入已停止；已有扫描与人工记录保留。',
+                                  '已取消导入；已有扫描与人工记录保留。')
 
         try:
             update({})

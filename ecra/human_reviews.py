@@ -77,8 +77,7 @@ class ReviewStore:
         self.binding = {key: binding[key] for key in ('scan_id', 'project_id', 'facts_hash', 'report_hash')}
         self.device = device or 'local-' + uuid.uuid4().hex
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.connection() as conn:
-            conn.executescript(SCHEMA)
+        with self.connection(initialize=True) as conn:
             old = conn.execute('SELECT scan_id,project_id,facts_hash,report_hash FROM binding').fetchone()
             if old is None:
                 conn.execute('INSERT INTO binding VALUES (1,?,?,?,?)', tuple(self.binding.values()))
@@ -86,7 +85,7 @@ class ReviewStore:
                 raise ValueError('人工记录不属于此扫描/完整证据，拒绝覆盖')
 
     @contextmanager
-    def connection(self):
+    def connection(self, *, initialize=False):
         from .storage_activity import DataActivity, review_data_root
         data_root=review_data_root(self.path)
         activity=DataActivity(data_root) if data_root else nullcontext()
@@ -96,7 +95,12 @@ class ReviewStore:
                 conn.execute('PRAGMA foreign_keys=ON')
                 conn.execute('PRAGMA trusted_schema=OFF')
                 conn.execute('PRAGMA synchronous=FULL')
-                conn.execute('BEGIN IMMEDIATE')
+                if initialize:
+                    # Python's executescript commits any existing transaction first.
+                    # Start inside the script so schema changes and binding commit together.
+                    conn.executescript('BEGIN IMMEDIATE;\n' + SCHEMA)
+                else:
+                    conn.execute('BEGIN IMMEDIATE')
                 yield conn
                 conn.commit()
             except BaseException:

@@ -849,7 +849,7 @@ def seal_manual_context(out, rows):
                 raise ValueError('手动复核共享材料已变化')
 
 
-def package_manual_exports(out, database, stage, files, manifest):
+def package_manual_exports(out, database, stage_file, files, manifest):
     """Supply v1 Portable with manual inputs and exact SQLite-only queue receipts."""
     from .report_package import sha256
     from .scan_persistence import snapshot_head
@@ -873,7 +873,7 @@ def package_manual_exports(out, database, stage, files, manifest):
             payload = raw.encode()
             if hashlib.sha256(payload).hexdigest() != hashed or not _pending_projection(conn, sequence, json.loads(raw)):
                 raise ValueError('待复核历史事件缺少可验证的原始收据')
-            member = stage/hashed
+            member = stage_file(hashed)
             member.write_bytes(payload)
             files[key] = member
         sql = ("SELECT a.finding_id,a.hash,a.payload FROM ai_events a WHERE a.sequence<=? AND a.state='PENDING' "
@@ -911,7 +911,7 @@ def package_manual_exports(out, database, stage, files, manifest):
     if entries:
         raw = json.dumps(dict(version=1, files=entries), ensure_ascii=False, sort_keys=True).encode()
         hashed = hashlib.sha256(raw).hexdigest()
-        index = stage/hashed
+        index = stage_file(hashed)
         index.write_bytes(raw)
         files['evidence/'+hashed] = index
         manifest['audit_indices'] = sorted({*manifest.get('audit_indices', []), hashed})

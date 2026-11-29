@@ -1,5 +1,6 @@
 """Slow archive export must not occupy an HTTP request or lose its result."""
 import errno
+import json
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -154,6 +155,30 @@ class ExportJobTests(unittest.TestCase):
         self.assertFalse(target.exists())
         self.assertFalse(list(self.root.glob('ecra export *')))
         self.assertEqual(self.reviews.history(), [self.event])
+
+    def test_cleanup_failure_keeps_a_published_delta_and_retries_on_reopen(self):
+        from ecra.studio.export_scratch import ExportScratch
+        with patch.object(ExportScratch, 'clean', side_effect=PermissionError('test handle in use')):
+            job = self.start(kind='delta')
+            done = self.finish(job['id'])
+        self.assertEqual(done['state'], 'COMPLETE', done)
+        self.assertIn('test handle in use', done['cleanup_warning'])
+        target = Path(done['result']['path'])
+        exported = target.read_bytes()
+        self.assertEqual(json.loads(exported)['events'], [self.event])
+        stage = target.parent / ('.ecra-export-' + job['id'])
+        self.assertTrue(stage.is_dir())
+        recovered = ExportJobs(self.data).get(job['id'])
+        self.assertEqual(recovered['state'], 'COMPLETE')
+        self.assertNotIn('cleanup_warning', recovered)
+        self.assertFalse(stage.exists())
+        self.assertEqual(target.read_bytes(), exported)
+
+    def test_filesystem_without_object_ids_still_exports(self):
+        with patch('ecra.studio.export_scratch._identity', return_value=None):
+            done = self.finish(self.start(kind='delta')['id'])
+        self.assertEqual(done['state'], 'COMPLETE', done)
+        self.assertEqual(json.loads(Path(done['result']['path']).read_text('utf8'))['events'], [self.event])
 
     def test_sqlite_heartbeat_runs_even_inside_a_single_long_opcode(self):
         cancel = threading.Event()
