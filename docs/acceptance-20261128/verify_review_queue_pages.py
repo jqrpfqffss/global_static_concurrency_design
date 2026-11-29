@@ -72,16 +72,28 @@ def main():
                     proof['pages'].append(dict(offset=result['offset'],identities=ids,states=dict(Counter(v['state'] for v in shown))));save()
                 verify_items(base);offset=base['next_offset'];assert offset==50
                 failures=[]
+                # Polling can legitimately reconnect in the time it takes to render the banner.
+                # Keep this one simulated outage active until the user's retry gesture is observed.
+                page.evaluate('''() => {
+                    window.queueRetryClicked = false;
+                    document.addEventListener("click", event => {
+                        const button=event.target.closest("button");
+                        if (button && button.textContent.trim()==="重试读取") window.queueRetryClicked=true;
+                    }, true);
+                }''')
                 def fail_once(route):
                     query=parse_qs(urlsplit(route.request.url).query)
-                    if query.get('offset')==['50'] and not failures:
-                        failures.append(50);route.fulfill(status=503,content_type='application/json',body='{"detail":"controlled archive read"}')
+                    if query.get('offset')==['50'] and not page.evaluate('window.queueRetryClicked'):
+                        failures.append(50)
+                        route.fulfill(status=503,content_type='application/json',body='{"detail":"controlled archive read"}')
                     else:route.continue_()
                 pattern='**/api/scans/'+archive.name+'/ai?*'
                 page.route(pattern,fail_once)
                 button('下一页').click()
-                expect(button('重试读取')).to_be_visible();assert failures==[50]
+                expect(button('重试读取')).to_be_visible();assert failures and set(failures)=={50}
                 button('重试读取').click()
+                assert page.evaluate('window.queueRetryClicked')
+                proof['failed_reads_before_retry']=len(failures)
                 while offset is not None:
                     result=api(path+'?offset='+str(offset))
                     if offset!=50:button('下一页').click()

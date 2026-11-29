@@ -73,8 +73,10 @@ def test_unicode_tool_without_short_names_uses_its_own_build_alias(tool, monkeyp
     output.mkdir(parents=True)
     alias = Path(build_path(output, prefer_junction=True))
     assert alias_root() == renamed/'workspace/a'
-    assert alias.parent == alias_root()
-    assert alias.resolve() == output.resolve()
+    # The process-local ASCII drive can spell the same managed directory.
+    assert alias.parent.samefile(alias_root())
+    assert (alias_root()/alias.name).samefile(output)
+    assert alias.samefile(output)
 
 
 def test_saved_data_root_and_retired_location_follow_a_moved_tool(tool, monkeypatch):

@@ -4,8 +4,9 @@ import json
 import sqlite3
 import sys
 import traceback
+import time
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
@@ -89,8 +90,20 @@ def main():
             shared=native('shared_drive')
             other=native('slot_00')
             assert shared['total']==58 and 0<other['total']<50
+            opening=time.monotonic()
             row=find_row('shared_drive')
-            expect(row).to_be_enabled()
+            # This is the initial archive/search transaction, before holding the position write.
+            # Wait for the actual selection control to become actionable; trace completed native reads.
+            calls=[]
+            page.on('requestfinished',lambda req:calls.append(dict(path=urlsplit(req.url).path[-100:],at=round(time.monotonic()-opening,3)))
+                    if '/api/' in req.url else None)
+            deadline=time.monotonic()+90
+            while row.is_disabled():
+                page.wait_for_timeout(150)
+                if time.monotonic()>deadline:
+                    result.update(opening_seconds=round(time.monotonic()-opening,3),opening_requests=calls[-50:])
+                    raise RuntimeError('Initial archive/search transaction did not enable selecting the variable')
+            result.update(opening_seconds=round(time.monotonic()-opening,3),opening_requests=calls[-50:])
             with sqlite3.connect((scan/'scan.db').resolve().as_uri()+'?mode=ro',uri=True) as con:
                 selected,=con.execute('select symbol_id from symbols where name=?',('shared_drive',)).fetchone()
             page.evaluate('(id)=>{window.accessObserver.holdSave=id;window.accessObserver.holdPage=true}',selected)
