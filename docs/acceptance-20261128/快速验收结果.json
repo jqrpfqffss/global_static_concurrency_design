@@ -1,0 +1,266 @@
+{
+  "产品提交": "cde04ec3455bdd4a9ec303df7cc6563f70a14c29",
+  "快速验收环境": "本机 Windows 10 Pro 19044 x64",
+  "正式发布器": "scripts/publish_portable.py",
+  "交付方式": "从已验收发行件复用与候选内容清单逐字节一致的文件，替换当前源码对应的内容，完整解压实测后发布。",
+  "Portable文件": "ECRA-Portable.zip",
+  "Portable字节": 645665519,
+  "Portable_SHA256": "779d26c6413f2f194e14bb1eca2645a12825baea89fd5f689a0b03772e402674",
+  "源码文件": "ECRA-source-cde04ec3455b.zip",
+  "源码_SHA256": "477ac05f220974435fe29018f69417c0f6f7e1d5511ab56fa43783aef1848b99",
+  "离线资产_SHA256": "95959791df3d91981877af3be0f1cfdc48bafe39602f4c407891d0e26a06572d",
+  "文件散列校验数": 37842,
+  "相邻源码文件数": [
+    1043,
+    1043
+  ],
+  "源码文件内容变更": {
+    "ECRA.cmd": {
+      "previous": "198e000e3bf7a2a6644b81c021e3045b08297082eed6f489d1ecdf198364c054",
+      "current": "0056952a58acf2e260da7ceafe0f11db0a724f3b0ece2a1ba9f9d93ccd5bf7c9"
+    },
+    "tests/test_portable_build.py": {
+      "previous": "903682841e397a37c965dbd3ec98aa1f9236af78f95df6cb85de6ac45b793776",
+      "current": "2c051e282a4a2bd5b50cc09021e50370bbb3840ec79e2081220be2d077999304"
+    }
+  },
+  "同输入TU": [
+    "main.c",
+    "other.c"
+  ],
+  "稳定对象及原始分类": {
+    "c:@g_counter": "SUSPECT",
+    "c:@g_msgSP": "SUSPECT",
+    "c:@g_packet": "CONTAINER",
+    "c:@g_packet::member::flag": "SAFE_PROVEN",
+    "c:@g_packet::member::value": "SAFE_PROVEN",
+    "local::c:@F@UnknownCallback::parser_state::0": "SAFE_PROVEN",
+    "local::tu::main.c::c:main.c@F@ParseByte::parser_state::0": "SUSPECT",
+    "tu::main.c::c:main.c@global_pointer": "SAFE_PROVEN",
+    "tu::main.c::c:main.c@lookup_table": "SAFE_PROVEN",
+    "tu::main.c::c:main.c@never_referenced": "SAFE_PROVEN",
+    "tu::main.c::c:main.c@rx_buffer": "CONTAINER",
+    "tu::main.c::c:main.c@rx_buffer::element::[*]": "SUSPECT",
+    "tu::main.c::c:main.c@state": "SUSPECT",
+    "tu::main.c::c:shared.h@header_state": "SUSPECT",
+    "tu::other.c::c:other.c@state": "SAFE_PROVEN",
+    "tu::other.c::c:shared.h@header_state": "SAFE_PROVEN"
+  },
+  "分类": {
+    "SUSPECT": 6,
+    "CONTAINER": 2,
+    "SAFE_PROVEN": 8
+  },
+  "源码业务": {
+    "首反馈秒": 1.1409999998286366,
+    "扫描秒": 55.25,
+    "步骤": [
+      "wizard_saved_config",
+      "ui_scan_completed_and_published",
+      "search_and_open_symbol",
+      "human_decision_committed",
+      "navigated_all_pages_with_published_scan",
+      "full_export_download_and_zip_integrity",
+      "reopened_saved_scan_with_same_static_database"
+    ],
+    "批次": "5e5173b80f164b81bf4e737a04adc269"
+  },
+  "解压业务": {
+    "首反馈秒": 0.5780000002123415,
+    "扫描秒": 47.765000000130385,
+    "步骤": [
+      "wizard_saved_config",
+      "ui_scan_completed_and_published",
+      "search_and_open_symbol",
+      "human_decision_committed",
+      "navigated_all_pages_with_published_scan",
+      "full_export_download_and_zip_integrity",
+      "reopened_saved_scan_with_same_static_database"
+    ],
+    "批次": "10126d322340400983e317c5947bb491"
+  },
+  "源码导入与重开": [
+    "导入完整结果，静态数据库逐字节一致，人工记录与页面一致",
+    "从变量访问定位归档源代码",
+    "同一对象查看调用与保护、人工事件及访问位置",
+    "修改人工判定并保留之前的事件",
+    "撤销追加新事件，之前两次确认仍可审计",
+    "下载真实确认增量，再次导入时无重复事件或静态更改",
+    "重复导入完整包保留新旧记录，维持单个归档",
+    "三种浏览器设备缩放下打开目录对话框，最大化、还原和关闭",
+    "关闭进程后重开，三条事件和静态数据库保留"
+  ],
+  "解压导入与重开": [
+    "导入完整结果，静态数据库逐字节一致，人工记录与页面一致",
+    "从变量访问定位归档源代码",
+    "同一对象查看调用与保护、人工事件及访问位置",
+    "修改人工判定并保留之前的事件",
+    "撤销追加新事件，之前两次确认仍可审计",
+    "下载真实确认增量，再次导入时无重复事件或静态更改",
+    "重复导入完整包保留新旧记录，维持单个归档",
+    "三种浏览器设备缩放下打开目录对话框，最大化、还原和关闭",
+    "关闭进程后重开，三条事件和静态数据库保留"
+  ],
+  "差异扫描": [
+    {
+      "name": "full",
+      "seconds": 27.061999999918044,
+      "exit_code": 2,
+      "valid": true,
+      "verification": null
+    },
+    {
+      "name": "diff-first",
+      "seconds": 73.4839999997057,
+      "exit_code": 2,
+      "valid": true,
+      "verification": {
+        "state": "PASSED",
+        "variables": 2,
+        "reextracted_units": 1,
+        "classification_mismatches": 0,
+        "semantic_mismatches": 0,
+        "mismatch_scope": "COMPLETE_SUMMARY",
+        "gaps": [],
+        "scope": "完整规范化事实一致"
+      },
+      "selected": [
+        "c:@g"
+      ],
+      "accesses": [
+        [
+          "TIM4_IRQHandler",
+          "RMW"
+        ],
+        [
+          "Task",
+          "RMW"
+        ]
+      ]
+    },
+    {
+      "name": "diff-cached",
+      "seconds": 68.20300000021234,
+      "exit_code": 2,
+      "valid": true,
+      "verification": {
+        "state": "PASSED",
+        "variables": 2,
+        "reextracted_units": 1,
+        "classification_mismatches": 0,
+        "semantic_mismatches": 0,
+        "mismatch_scope": "COMPLETE_SUMMARY",
+        "gaps": [],
+        "scope": "完整规范化事实一致"
+      },
+      "selected": [
+        "c:@g"
+      ],
+      "accesses": [
+        [
+          "TIM4_IRQHandler",
+          "RMW"
+        ],
+        [
+          "Task",
+          "RMW"
+        ]
+      ]
+    }
+  ],
+  "损坏安装": {
+    "修复前": {
+      "退出码": 0,
+      "调用主机Python": true
+    },
+    "修复后": {
+      "退出码": 3,
+      "恢复后退出码": 0
+    }
+  },
+  "上一冻结版本真实OpenCode": {
+    "产品提交": "c49592928d3eeef3c6cd9d5ccf99c445f539143b",
+    "保留既有会话": 19,
+    "操作": {
+      "technical": {
+        "passed": true,
+        "states": {
+          "GS-cea240064380e48b": "TECH_FAILED"
+        },
+        "previous_sessions_preserved": true,
+        "stages": [
+          {
+            "mode": "review-resume",
+            "state": "COMPLETE",
+            "feedback_seconds": 4.875,
+            "first_archived_dispatch_seconds": 31.241
+          }
+        ]
+      },
+      "failed-only": {
+        "passed": true,
+        "states": {
+          "GS-cea240064380e48b": "DONE"
+        },
+        "previous_sessions_preserved": true,
+        "stages": [
+          {
+            "mode": "review-failed",
+            "state": "COMPLETE",
+            "feedback_seconds": 3.875,
+            "first_archived_dispatch_seconds": 57.559
+          }
+        ]
+      },
+      "pause-close-restore": {
+        "passed": true,
+        "states": {
+          "GS-cea240064380e48b": "DONE",
+          "GS-f8c19f9b6fa65fa5": "DONE"
+        },
+        "previous_sessions_preserved": true,
+        "stages": [
+          {
+            "mode": "review-resume",
+            "state": "INTERRUPTED",
+            "feedback_seconds": 5.32799999974668,
+            "first_archived_dispatch_seconds": 26.642
+          },
+          {
+            "mode": "review-resume",
+            "state": "COMPLETE",
+            "feedback_seconds": 4.125,
+            "first_archived_dispatch_seconds": 23.372
+          }
+        ]
+      }
+    },
+    "关停重开后全部四项校验": true
+  },
+  "上一冻结版本F103起始提交对照": {
+    "TU": [
+      20,
+      20
+    ],
+    "变量": [
+      58,
+      58
+    ],
+    "分类": [
+      {
+        "CONTAINER": 9,
+        "SAFE_PROVEN": 26,
+        "SUSPECT": 23
+      },
+      {
+        "CONTAINER": 9,
+        "SAFE_PROVEN": 26,
+        "SUSPECT": 23
+      }
+    ],
+    "可解释的原始字段差异": 298,
+    "未解释": 0
+  },
+  "独立Windows复制与重建": "受阻，独立客机等待 Windows 安装许可。",
+  "本轮范围": "用户改为快速验证。当前包未重跑所有界面控件、大型工程、OpenCode模型和独立电脑链。"
+}

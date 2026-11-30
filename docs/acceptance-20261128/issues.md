@@ -1,6 +1,174 @@
-# 问题、修复与限制清理
+# 故障闭环与限制清理
 
-本次全部测试使用独立数据。原工作区的有效批次和复核库仅作只读参考。本表的证据名均相对于本轮 evidence 目录，完整执行状态见验收矩阵。包内逐文件清单、构建日志、用户执行记录和源码对照属于不同的证据。
+### I74　受损 Portable 误用开发机 Python
+
+|原限制或错误|影响、根因和修复|实测结果|
+|---|---|---|
+|包内解释器缺失时共用源码回退分支|隔离副本仅移走 `runtime\python.exe`，开发机的 Python 接管并返回 0。修复 `ECRA.cmd`，根据随包清单识别安装类型，损坏的 Portable 直接指出缺失路径和恢复方法。源码版继续使用开发 Python。|修复前实测调用主机 Python。修复后 CLI 和工作台缺项退出 3；同一路径恢复原文件后退出 0，并完成扫描、导出与重开。|
+
+本项产品提交 `cde04ec3455bdd4a9ec303df7cc6563f70a14c29`，补充了 Windows 原生启动器回归。[快速验收矩阵](快速验收.csv) · [逐对象结果与摘要](快速验收结果.json)
+
+## 此前问题及对应版本
+
+产品提交 `c49592928d3eeef3c6cd9d5ccf99c445f539143b`。I01–I73 的问题、改动和证据按版本保留。
+
+## 限制清理与可用性整改
+
+|原限制|受阻场景|实际保护目标|调整方式|用户现在怎样操作|实测证据|
+|---|---|---|---|---|---|
+|I71。浏览器在同一地址只记一个批次|换工具目录或打开新资料库时卡在旧批次的失败页|保留有效历史和损坏批次的错误诊断|在读取资料库目录后按其路径和设备标识恢复选择。旧值存在于新目录时才迁移|在新目录正常开始使用，完整迁移后能重新选批次|修复前 [默认窗口](<H:/ecra-accept-20261128/evidence/r35a2-first-page-diagnostic.json>) [实际截图](<H:/ecra-accept-20261128/evidence/r35a2-diagnostic.png>)。修复后 [实际切换和复制](<H:/ecra-accept-20261128/evidence/R36A-active-catalog-retry/receipt.json>) [冻结 A](<H:/ecra-accept-20261128/evidence/R37A-active-catalog-retry/receipt.json>)|
+|I72。损坏数据库读失败后文件仍被占用|用户在已打开的 Studio 中用正确备份修复时 Windows 拒绝替换|损坏和错误版本仍必须报告，保全其他有效归档|在只读 SQLite 连接初始化失败时关闭句柄，并把原始异常交给调用者|恢复自己的有效备份，然后在同页点击“重试读取”|复现 [实际占用](<H:/ecra-accept-20261128/evidence/R36A-current-selection-real/receipt.json>) [原连接可继续执行](<H:/ecra-accept-20261128/evidence/r36-invalid-reader-before.log>)。修复后 [22 个测试与 8 个子测试](<H:/ecra-accept-20261128/evidence/r36-invalid-reader-after.log>) [原位修好与重读](<H:/ecra-accept-20261128/evidence/R36A-active-catalog-retry/receipt.json>)|
+|I73。真实模型风险摘要缺少句号即失败|两份摘要已完整描述并发风险，仍需重试整项|保留原答复、模型判定、准确的源码引用和未知状态|仅对风险等级匹配、完整且有明确结尾谓语的一句话容许省略句末标点。原文逐字保留，其他摘要和签署检查仍执行|按原有方式复核，历史技术失败可选择仅重试技术失败|[原输出与拒绝原因](<H:/ecra-accept-20261128/evidence/r36-original-summary-replay.json>) [原始答复字段、引用与不变的历史](<H:/ecra-accept-20261128/evidence/r37-original-summary-replay.json>) [51 个测试与 123 个子测试](<H:/ecra-accept-20261128/evidence/r37-summary-and-receipt-contracts.log>) [实际新模型调用](<H:/ecra-accept-20261128/evidence/R37A-model-local4-offline.json>)|
+
+**I71。** Vue 初始化阶段原先直接从 `ecra-scan` 指定批次，尚未读取当前资料库。提交 `2b60718d32fa` 在 `studio/src/App.vue` 与 `studio/src/storedScan.ts` 改用当前目录、持久设备标识及实际批次清单，后端引导响应提供已有设备标识。失败历史保留在已发布目录，仍可被明确选中并查看诊断。
+
+**I72。** `ecra/scan_store.py` 在读取 SQLite 的 `PRAGMA user_version` 时可能抛出 DatabaseError，调用者此时尚未取得连接。同一提交在这个所有权边界关闭真实句柄，权限、只读模式、schema 和全部输入校验仍执行。
+
+**I73。** `ecra/review_summary.py` 把终止标点一律作为完成的前提。新规则允许明确的完整风险结尾。`events` 与 `heartbeat` 的实际源码分别含两处自增，重放分别核对 11 和 10 个非摘要字段、原始日志摘要及签署来源。错误等级、变更非摘要字段、残句和不一致来源继续拒绝。已存在的技术失败没有被改写。
+
+**仍需保留的并发限制。** 工程背景和案例库可在同一工具的不同资料库间共用。相同资料的并发写入需要版本、占用和原文校验。R35 的模型试验与另一个背景编辑同时写入，界面保留显式占用错误；R36 的真实模型另用同版独立工具副本。 [原版并发操作及状态](<H:/ecra-accept-20261128/evidence/R35A-model-local4-offline.json>) [独立配置后的真实操作](<H:/ecra-accept-20261128/evidence/R36A-model-local4-offline.json>)
+
+## I01–I70 及此前各版可用性整改
+
+|原限制|用户遇到的阻碍|实际保护目标|调整方式|现在如何使用|实测证据|
+|---|---|---|---|---|---|
+|打包目录曾限于仓库和固定层级|工具、源码、固件和交付文件分盘；有其他文件的交付目录无法使用|防递归打包及覆盖无关文件，保住先前有效包|独立暂存、精确发布，只创建这次需要的目录。同名相撞时生成新名称|为正式脚本传 `-OutputDir`；只要 ZIP 可加 `-ZipOnly`|[真实外部、仓内及失败操作](<H:/ecra-accept-20261128/evidence/r13-format-within-source.json>) [本轮正式脚本](<H:/ecra-accept-20261128/evidence/r35-final.json>)|
+|I67。完整报告及增量的接口曾拒绝外部保存位置|界面允许另存，但同一实际输出通过后端会失败|保全源归档、人工事件、已有文件|把用户目标和受管数据目录分开，校验后在目标卷排他发布|在数据与共享页另存，程序调用也可指定普通目标文件|[修复前后端拒绝](<H:/ecra-accept-20261128/evidence/r31-explicit-file-restriction.json>) [三盘实际签署数据回读](<H:/ecra-accept-20261128/evidence/R34A-explicit-reports-3.json>)|
+|I68。暂存目录一次改名失败就中止，并可能由清理异常覆盖首错|Windows 读者或防病毒短暂持有目录时，完整合法报告无法导入|输入摘要、排他发布、旧历史及新来文件的归属|对可恢复共享错误有界重试；记录确切的目录与文件身份，仅回收未变化的自有成员|短时争用自动恢复；持续占用时释放句柄，在原页重试同一报告|[原版真机四次失败](<H:/ecra-accept-20261128/evidence/r32-real-import-diagnostics.json>) [原始 Windows 句柄异常](<H:/ecra-accept-20261128/evidence/r33-import-on-real-windows-lock-first.log>) [真实界面失败、重试与重开](<H:/ecra-accept-20261128/evidence/R34A-import-sharing-ui-2/receipt.json>)|
+|I69。导入成功时页面隐藏后台已有的清理提示|用户看不到暂存目录或该如何释放占用|已提交结果与有效历史保持可用；保留陌生文件|成功任务同样展示可换行的提示及完整路径|在数据与共享页查看本次导入，按路径处理占用后重新导入|[旧界面的截图和真实回执](<H:/ecra-accept-20261128/evidence/R33A-complete-cleanup-advisory/receipt.json>) [修复后真实页面](<H:/ecra-accept-20261128/evidence/R34A-import-sharing-ui-2/receipt.json>)|
+|I70。必须让父进程继续运行到第二次 Windows 调用才能收回子进程|在扫描、构建或复核刚启动时关闭工具，挂起子进程和日志可能留下|只回收本项启动的进程，保留其他任务和用户原会话|创建进程时登记 Windows Job，同时保留限制令牌、显式标准流和暂停后才执行的行为|照常启动、取消或退出。再启动时可读取已可靠归档的数据|[旧版创建边界](<H:/ecra-accept-20261128/evidence/R34A-creation-before-assignment/receipt.json>) [新版相同时点](<H:/ecra-accept-20261128/evidence/R35A-frozen-native-job/receipt.json>)|
+
+## I68–I70 的复现、根因和回归
+
+**I68** 在带真实人工事件的归档导入中，Windows 在正常输入上重复返回拒绝访问。随后使用不允许共享删除的真实目录句柄，复现改名失败和旧版临时目录清理遮住首错。提交 `512c15520c93` 调整 `ecra/common.py`、`ecra/report_package.py`、`ecra/data_transfer.py` 并新增 `ecra/import_staging.py`。持续占用仍报告失败。重复导入合并相同事件的数量为零；清理遇到后来加入的文件时予以保留。[真实占用](<H:/ecra-accept-20261128/evidence/r33-import-on-real-windows-lock-first.log>) [源码回归](<H:/ecra-accept-20261128/evidence/r33-final-source-import-integrity.log>) [三卷真实完整包和增量](<H:/ecra-accept-20261128/evidence/R33A-reusable-outputs/report-output-65662acd42e54910ba3e69a6c506a1ba.json>)
+
+**I69** 首次实测后台记录了完成及待清理，成功面板只渲染成功状态。提交 `1be3743a28c6` 修改 `studio/src/ImportProgress.vue` 及编译后的交付资源。成功警告在实际页面可见、可复制；同一批次的统计和人工事件不增加。[旧版画面](<H:/ecra-accept-20261128/evidence/R33A-complete-cleanup-advisory/01-success-with-pending-cleanup.png>) [完整交互与截图索引](<H:/ecra-accept-20261128/evidence/R34A-import-sharing-ui-2/receipt.json>) [Studio 39 项交互测试](<H:/ecra-accept-20261128/evidence/r34-studio-interactions.log>)
+
+**I70** 上版全套回归中，终止基准程序后扫描子进程超过五秒仍在。被测程序先创建挂起的进程，随后才调用 `AssignProcessToJobObject`。在两个系统调用之间终止父进程可以确定性复现。提交 `ea0199a234fd57c255295c5d8877da417eb18f38` 在 `ecra/studio/write_guard.py` 的扩展创建属性中传入任务 Job，`ecra/studio/tasks.py`、`ecra/guarded_cmake.py`、`ecra/review_process.py` 和源码验证器采用相同机制。兼容测试另用旧版引擎开两个窗口，验证端口冲突与重试。[历史基准测试原错](<H:/ecra-accept-20261128/evidence/r34-full-suite/000.json>) [原版实际成员资格](<H:/ecra-accept-20261128/evidence/R34A-creation-before-assignment/receipt.json>) [本版精确终止](<H:/ecra-accept-20261128/evidence/R35A-frozen-native-job/receipt.json>) [基准程序回归](<H:/ecra-accept-20261128/evidence/r35-source-lost-supervisor.xml>) [历史引擎兼容](<H:/ecra-accept-20261128/evidence/R35A-older-engine-ports/receipt.json>)
+
+**保留的必要条件** 包和报告发布前仍须通过清单和归档校验；源代码变化、多个不同目标、无法独立取得 Git 对象及真实文件权限分别诊断。日常数据按工具根解析，显式选择的外部 `OPENCODE_DB` 和交付文件按用户设置处理。修改这些目录不改变变量身份、保护规则或人工优先级。相同输入的实测对照见[扫描对照](扫描对照.md)。
+
+## 此前各项限制整改及其原始证据
+
+|原限制|阻碍的场景|需要保护什么|删除或调整方式|用户现在怎样操作|实测证据|
+|---|---|---|---|---|---|
+|I67。完整包与人工增量的导出函数强制目标位于受管目录|已选 C 盘或其他团队交付目录，真实有效批次仍被拒绝|源批次锁定、签署结果可信、原文件不会被中断或覆盖|把显式文件目标与内部数据分开解析。内部数据库快照留在工作区，跨卷交付在目标卷暂存，经完整校验后排他发布|在数据与共享页另存报告。使用导出接口时传入目标文件，缺失父目录会创建；已有同名文件时改名重试|[两种导出修复前均失败](<H:/ecra-accept-20261128/evidence/r31-explicit-file-restriction.json>) [本版三个真实盘符](<H:/ecra-accept-20261128/evidence/R32A-explicit-reports-3.json>) [并发、占用与事务回归](<H:/ecra-accept-20261128/evidence/r32-frozen-report-publication.log>)|
+|早期打包要求仓内或指定层级，非空目录不能使用|交付到中文、跨盘、共享的团队目录，或明确选择系统盘|防止递归打包与误删无关文件，保住已有有效包|每次使用独立暂存。仅发布本次资产，已有同名包会保留，最终 ZIP 采用新的名称。默认输出目录仍可省略|给正式打包脚本传入 `-OutputDir`，只需要压缩包时加 `-ZipOnly`|[实际仓内发布及失败保护](<H:/ecra-accept-20261128/evidence/r13-format-within-source.json>) [本版打包命令和状态](<H:/ecra-accept-20261128/evidence/r32-final.json>)|
+|历史配置、构建缓存、目标识别、外部数据库与错误恢复|多工程和迁移时重复手填参数或挪目录|真实编译输入、快照独立、历史判定和会话归属|各项变更、保留条件、实际复现及影响见下方历史问题记录|有效固件路径单独选择。唯一固件目标可自动识别。启用模型复核时，可明确选择外部 `OPENCODE_DB`|[F407 原生目标和扫描](<H:/ecra-accept-20261128/evidence/R30A-f407-business.json>) [外部共享库和无清理对照](<H:/ecra-accept-20261128/evidence/r30-verified-shared-database-observer.json>) [当前无模型的本地扫描](<H:/ecra-accept-20261128/evidence/R32A-core/receipt.json>)|
+
+## I67 的复现、根因、修复与验证
+
+从一个包含人工判定的已发布批次分别调用 `export_report` 和 `export_delta`，将目标设在 C 盘自选目录。两次均在写出前被内部目录边界拒绝。旧实现对用户选择的文件调用 `managed_path`，并假设发布时总能硬链接。浏览器的另存操作可以完成，后端调用的目标规则与其不一致。[原始异常](<H:/ecra-accept-20261128/evidence/r31-explicit-file-restriction.json>)
+
+提交 `716a91268ed2112d32a635b2572da61e1ee921b2` 修正目标解析、暂存位置和排他发布。保留源归档锁、原始对象根摘要、人工事件来源校验及 HTTP 任务自己的托管路径。设备名、不可写目标、文件占用仍会给出真实原因。多个写入者争用同一名字时只有一个能发布。
+
+源码版 25 项定向回归通过。三个真实卷产生的六个文件都重新导入独立资料库，已有人工事件重放计数为零。原批次静态数据库和人工事件保持一致；目标目录内没有留下数据库或临时文件。源码与最终包的状态见 F07-20。[源数据、目标文件和同名保护](<H:/ecra-accept-20261128/evidence/R32A-explicit-reports-3.json>) [单独运行的回归](<H:/ecra-accept-20261128/evidence/r32-frozen-report-publication.log>)
+
+## 此前发行的限制清理与可用性整改
+
+|原限制|用户场景与实际保护目标|改动和现在的操作|实测证据|
+|---|---|---|---|
+|手册将所有包外目标都称为配套源码，I66|搬动后用户按手册找旧 build/dist 日志；需要保留可追查的出处。|发布时分别检查包内成员，以及源码树和源码交付清单。包内可点击，源码引用给出文件行号，历史记录标明出处。|[修复前 53 个无法找到的目标](<H:/ecra-accept-20261128/evidence/r30-guide-source-reference-targets.json>) [127 条独立逐项预期](<H:/ecra-accept-20261128/evidence/r31-authoritative-guide-link-classification.json>) [实际嵌入式命令重放](<H:/ecra-accept-20261128/evidence/r31-embedded-movable-documentation.json>) |
+
+### 自选路径与自动恢复
+
+|操作|过去遇到的限制和保护目标|用户当前怎样操作|已执行的证据|
+|---|---|---|---|
+|打包到同盘、其他盘、仓内或仓外|目录级拒绝使团队交付位置不可用。要保护原包、无关文件并防止递归。|指定可写的 -OutputDir，脚本创建缺失目录。发布时只处理本轮产物，已有同名包会保留；-ZipOnly 只交付 ZIP 及收据。|[仓内中文非空目录、旧包和故障保护](<H:/ecra-accept-20261128/evidence/r13-format-within-source.json>)  |
+|报告、参数文件、固件与数据库分别存放|旧判断把主动输出混入了内部数据限制。需要保护用户已有文件和会话。|在报告界面另存所需目录，CLI init 可显式选择配置文件，工程向导选固件，有意配置的外部 OPENCODE_DB 可继续使用。内部缓存仍按运行根解析。|[本版 C 盘导出和重开](<H:/ecra-accept-20261128/evidence/R31A-core/receipt.json>) [独立外部库暂停恢复与会话保护](<H:/ecra-accept-20261128/evidence/r30-verified-shared-database-observer.json>)|
+|自动识别目标与重建|重复要求填写可唯一识别的目标或删除过期构建目录。保护实际目标和完整输入。|单一固件目标留空；存在歧义时从实际候选选择。切换生成器和迁移后按真实输入重建，历史批次保留。|[F103 真实目标和完整 TU](<H:/ecra-accept-20261128/evidence/R30A-f103-business.json>) |
+|深目录及旧 Git 布局|硬性路径或库布局限制阻碍合法工程。保证私有副本不依赖原库的对象和配置。|保留固件原路径，构建和 Git 只在任务专属目录适配。需要的对象或历史确实缺失时按具体诊断补齐。|前期 I06 和 I59 的原生 Git 失败、私有 worktree 与重试收据见下文。|
+|可选 OpenCode 与本地静态扫描|复核服务冷启动不应阻止本地任务。需要区分技术失败、业务无法判断和已保存结论。|未启用模型时，直接预检、扫描和查阅。需要复核时再配置模型和数据库，按实际操作验证服务；已归档后按真实会话归属清理。|[本版无模型核心流程](<H:/ecra-accept-20261128/evidence/R31A-core/receipt.json>) [真实维护启动](<H:/ecra-accept-20261128/evidence/candidate-maintenance-readiness-real.json>)|
+
+## 本次新增记录
+
+|问题|复现、影响与根因|修复和行为变化|验证与状态|
+|---|---|---|---|
+|I66|旧包有 127 条开发机绝对文件引用。前版投影把其中所有 87 条包外目标都写成配套源码，实际源码 ZIP 缺少 53 个历史产物。|`scripts/prepare_portable_docs.py` 联合源码清单谓词和实际文件分类，测试覆盖已排除的真实文件及已移除的路径。|源码重放覆盖 40 个包内、34 个源码、53 个历史引用，另有 49 条主要手册链接。[回归用例](<H:/ecra-accept-20261128/evidence/r31-release-contracts.xml>) |
+|QA15|H743 真实重试运行约 6,473 秒后，验收程序两次读取任务列表超时并关闭其专属 Studio。此轮没有发布结果。|大型验收采样器仅在能核实原任务身份、磁盘运行状态及专属活动工作进程时继续采样，记录反馈间断。成功仍需要真实服务终态、完整 TU 和变量、数据库绑定和页面读取。|[原始两次超时和进程普查](<H:/ecra-accept-20261128/evidence/r31-retained-large-task-after-timeout.json>) [正在运行的真实任务、受控读故障和真实反馈恢复](<H:/ecra-accept-20261128/evidence/r31-feedback-observation-replay.json>) [原现场重开、两条中断记录和原检查点](<H:/ecra-accept-20261128/evidence/R27A-reopened-native-task-detail/receipt.json>)|
+
+## 前次产品修复与已执行的限制整改
+
+以下保留每项发生时的版本、根因、影响与实测记录。
+本轮发行源码 `c2d0b90544380a09e315290b846109c699036acd`。下列修复均保留原始失败证据；测试观察程序的问题单独注明。
+
+## R30 发行资产和输出路径
+
+|原限制／阻碍的场景|实际保护目标|调整方式和现在的操作|实测证据|
+|---|---|---|---|
+|自选输出不能放在工具外、含其他文件或与源码重叠|避免误删、覆盖有效发行物和递归归档|用 `-OutputDir` 选可写目录。缺失目录自动创建，本次暂存由工具管理；同名发行物另取名称，原包在发布失败时保留。|[历史版本实际仓内中文非空目录及失败保全](<H:/ecra-accept-20261128/evidence/r13-format-within-source.json>)  |
+|将日常数据的边界用于用户选择的报告或模型数据库|保全扫描数据和其他会话|导出选定路径，用工作台设置固件根。运行缓存默认位于工具 workspace；显式配置的外部 OPENCODE_DB 继续有效。|[本版 C 盘导出和关停后读取](<H:/ecra-accept-20261128/evidence/R30A-core/receipt.json>) [外部数据库实测](<H:/ecra-accept-20261128/evidence/r30-verified-shared-database-observer.json>)|
+|包内 Python 命令随安装位置移动即无法启动，I62|命令应调用本包自己的 CPython 和锁定的 Python 分发|在创建包时生成相对启动器，并同步校正 wheel RECORD。用户直接移动整包。|[三个命令原始失败](<H:/ecra-accept-20261128/evidence/r29-absolute-windows-launchers-before.json>) [移动重命名后实际输出](<H:/ecra-accept-20261128/evidence/r29-real-three-relocated-launchers.json>) |
+|整份复制本机 Ninja 的安装目录，I63|保留发布程序、许可证及内容可验证性|可继续指定本机安装目录、上游 ZIP 或先前的缓存。只选上游 Windows 发行件中的 ninja.exe，单独验证并复制许可证，旧收据仍完整校验。|[上游摘要与原文件逐字节一致](<H:/ecra-accept-20261128/evidence/r30-official-ninja.json>) [两种输入及真实 Ninja 构建](<H:/ecra-accept-20261128/evidence/r30-ninja-source-and-cache-proof.json>)|
+|手册和源码链接写死开发盘，以及正常离线教程缺图，I63/I64|读者可从搬动后的安装根查看文档并定位确有的源码证据|真实存在的 40 个包内目标改用相对链接。旧版把 87 个包外引用统一称为配套源码；逐项核实其中 34 个随源码交付，53 个为历史记录。补入 10 张教学图和 F4 自动目标说明。|[原 ZIP 全部命中位置](<H:/ecra-accept-20261128/evidence/r27-all-members-machine-paths.json>) [实际指南及 127 个旧绝对链接](<H:/ecra-accept-20261128/evidence/r30-verified-movable-documentation.json>) [十张原始截图与像素范围](<H:/ecra-accept-20261128/evidence/r30-tutorial-image-origins.json>)|
+
+## 本轮新增的故障闭环
+
+|编号|复现和影响|根因与改动|回归及改变的行为|
+|---|---|---|
+|I62|旧 ZIP 的 idna、uvicorn、fastapi 访问已经不存在的暂存解释器；某些 wheel RECORD 也指向错误的 bin 目录。|scripts/prepare_portable_entrypoints.py 重写已有的 Windows 控制台启动器，校核旧散列并为真实安装路径记录新 SHA 和大小。|idna 实际完成编码，uvicorn 显示本包 Python，fastapi 明确显示其可选组件要求。[业务命令与输出](<H:/ecra-accept-20261128/evidence/r29-real-launcher-gate.json>)|
+|I63|旧 ZIP 的 37,826 个成员中，19 个含本开发环境路径，包括 3 个启动器、15 篇文档、1 个 WinGet 安装库。|build_portable.ps1、scripts/portable_common.ps1、config/portable_sources.psd1、scripts/prepare_portable_docs.py 和发行自检分别核对实际运行内容、文档目标与版本摘要。|新离线套件从上份资产逐文件核验，签发 27,916 个完整文件的清单，保留旧收据摘要。[旧 ZIP 完整扫描](<H:/ecra-accept-20261128/evidence/r27-all-members-machine-paths.json>) [新依赖包及验证](<H:/ecra-accept-20261128/evidence/rebuild-assets-r3.json>) |
+|I64|按实际入门教程打开发布目录，预检查图片链接报缺失。扩展到全部操作指南后，共有 10 个图像链接及一处 F4 指南落空。|四份 studio 用户指南改用 docs/assets 下的原图或原图面板，发行时带入 docs/fixes；打包门禁逐条打开本地目标。|10 张图片逐像素比较；预检查等图裁去历史机器路径，保留真实控件。[第一次按真实链接检测失败](<H:/ecra-accept-20261128/evidence/r30-check-actual-guide-projection.log>) [校正后的离线用户指南](<H:/ecra-accept-20261128/evidence/r30-verified-movable-documentation.json>)|
+|I65|Windows 故障诊断的父进程见到 ready.json 就读取，偶发 JSONDecodeError，未能完成指定的低内存验证。|scripts/probe_diagnostic_memory.py 和 scripts/windows_memory_limit.py 的就绪、限制凭据改为在同目录写完并关闭后原子发布。|实际 128 MiB Job 下主进程和工作进程均产生 MemoryError 诊断；故障注入也证明旧记录可保全。[原失败栈](<H:/ecra-accept-20261128/evidence/r28-full-suite/016.xml>) [本版真实主进程记录](<H:/ecra-accept-20261128/evidence/R30A-128MiB-native-main/result.json>) [握手和双来源实测](<H:/ecra-accept-20261128/evidence/r30-handshake-complete.xml>)|
+|QA13|实际外部 OpenCode 会话都已归档，验收程序另起维护服务回查会话时，两次使用低于正式维护预算的裸 HTTP 读取而超时。|tests/test_review_session_cleanup_live.py 按现有维护预算发出单次只读请求，保留逐会话内容、其他任务身份和清理断言。生产请求、清理条件和超时配置相同。|关闭清理与暂停后恢复两个实际测试各通过一次。[同一用例的独立复现](<H:/ecra-accept-20261128/evidence/r30-source-isolated-045.xml>) [修复后真实 OpenCode 收据](<H:/ecra-accept-20261128/evidence/r30-verified-shared-database-observer.json>)|
+|QA14|Explorer 列表行的自动“可点击中心”实际落在修改日期列，发送双击后没有打开应用。|验收程序校核所选 ECRA.cmd 的真实图标及前台窗口，再双击图标，并独立验证浏览器地址、数据库及截图。|[列与图标坐标](<H:/ecra-accept-20261128/evidence/r30-file-icon-observer-before.json>) [最终源码桌面操作](<H:/ecra-accept-20261128/evidence/explorer-r30a-proof.json>) |
+
+## 需要保留的判断
+
+输入确有变化、目标存在歧义、Git 对象不独立、TU 未成功提取、归档尚未提交、会话身份不符或发布物校验失败时，相关操作必须如实提示。这些条件分别保护比较基准、扫描覆盖、归档和其他用户的会话。采用独立暂存、可恢复缓存、逐项收据与有界重试。
+
+## 先前修复与现场记录
+
+以下为前次修复发生时的直接证据。文中的版本标签和实际日志均保留，当前环境的实测见验收矩阵。
+
+
+“通过”只用于有终态和业务断言的条目。问题表保留最初失败和历次迭代证据，每个证据对应自己的版本。
+
+## R28 历史发行验证
+
+|原限制／受影响场景|实际保护目标|调整方式与用户操作|实测证据|
+|---|---|---|
+|压缩包限于工具目录或要求空目录|防止递归打包、错误覆盖和半成品发布|用 -OutputDir 指定可写目录。脚本创建缺失目录，在独立暂存区构建并验证再发布。同名成品保留，新增一个有区分的名称。|正在执行正式脚本。[构建步骤及退出码](<H:/ecra-accept-20261128/evidence/r28-final.json>) [实时构建日志](<H:/ecra-accept-20261128/evidence/r28-formal.log>)  [较早版本实际非空中文目录](<H:/ecra-accept-20261128/evidence/r13-format-within-source.json>)|
+|用户选择 C 盘保存时与内部数据边界混淆|控制缓存和扫描数据的默认落盘|工程和固件分别选取；打包选择 -OutputDir，导出选择另存为。工具管理的日常数据沿用其内部 workspace，显式 OPENCODE_DB 可以外置。|[当前源码导出与重开](<H:/ecra-accept-20261128/evidence/R28A-core/receipt.json>)  |
+|深的合法中文路径导致包内 Git 创建私有工作树失败，I59|保证基准、当前提交和缓存都属于本次私有仓库|检测到 Git 的路径错误时在本工具的专属暂存位置以短名登记工作树，再通过 Git 移到原目标。恢复必须核对归属、HEAD 和干净状态，保留用户文件。使用者可以维持原有位置。|[原生 Git 错误](<H:/ecra-accept-20261128/evidence/r24-deep-frozen-git-app.json>) [同一现场两次验证](<H:/ecra-accept-20261128/evidence/r25-same-failed-worktree-after.json>)  |
+|OpenCode 冷启动和会话清理曾依赖较广的服务初始化探测|只清理任务拥有、已归档且可核实的真实会话|按实际要使用的操作判断可用性，复核技术失败单列；静态扫描和报告可独立完成。|[真实维护服务](<H:/ecra-accept-20261128/evidence/candidate-maintenance-readiness-real.json>) |
+
+## I60 快速切页后的上次位置
+
+原始操作为先选 g_counter，再选 g_msgSP。在一次真实详情回复尚未交付时切到人工确认，点击继续上次位置。R26 读出的已保存身份仍是 c:@g_counter。结果页已显示新变量，但写入上次位置要等待五项详情读取，切页会使回调提前结束。[原始请求、标识和截图](<H:/ecra-accept-20261128/evidence/R26A-quick-position-before/receipt.json>)
+
+修改 studio/src/App.vue 和对应交互测试，重建随包网页。列表已对应当前批次时，直接保存点击确定的身份；详情继续读取，过时回复仍会丢弃。扫描和人工记录的内容不随点击改变。运行源码正式入口，在原批次重放，快速切页及重启都恢复 g_msgSP。[R27 原两次恢复及扫描库散列](<H:/ecra-accept-20261128/evidence/R27A-quick-position/receipt.json>) [本版源码重放](<H:/ecra-accept-20261128/evidence/R28A-quick-position/receipt.json>)  [39 项交互测试原始输出](<H:/ecra-accept-20261128/evidence/r28-front-end-tests.log>)
+
+## I59 和 QA10 的复现与回归
+
+|问题、影响|根因与改动|行为差异和验证|
+|---|---|---|
+|I59。此前重建的 Portable 在 179 个 UTF-8 字节的中文安装根执行固定 Git 比较，原生 Git 返回 128，错误为 $GIT_DIR too big。|Git 登记的 worktree 管理目录使用较长的目标叶名；仅换盘符别名不能缩短物理管理路径。ecra/independent_git.py 在命中这一错误时短名登记后移动，记录可核实的本次暂存归属，并处理受控中断恢复。|原失败路径以两提交各两次匹配 blob、保留源仓库、没有遗留本次暂存。较浅路径保持原有操作，外来或已修改的目标会被保留。[原路径复现及修复](<H:/ecra-accept-20261128/evidence/r25-same-failed-worktree-after.json>) [28 项 Git 回归](<H:/ecra-accept-20261128/evidence/r25-git-owned-unit.xml>) |
+|QA10。运行全部 Studio 测试，分页最后一项被移除时的两项用例因 pendingList 未定义失败。|studio/tests/evidence-interaction.test.mjs 从 App.vue 只装载 loadList，漏了其实际依赖的 pendingList 和 readList。补齐这两个组件成员，保留原分页断言。|剩 100 行和 0 行两个边界均通过，共 35/35。两份 1,027 文件归档只有这一个测试文件变化。[R26 修复前后原始运行](<H:/ecra-accept-20261128/evidence/r26-frontend-paging-fixture.json>) [R25 与 R26 源码归档差异](<H:/ecra-accept-20261128/evidence/r26-actual-source-and-verifier.json>)|
+
+## 保留的历史问题与证据
+
+以下记录各问题首次出现和修复时的版本。
+## I56–I58 和验收器修复
+
+|编号与复现|影响、根因和修复|实际对照与回归|
+|---|---|---|
+|I56 中断基准审计后日志仍被占用|scripts/benchmark_project_scan.py 通过普通子进程启动扫描。父进程被终止后，扫描器仍可运行并持有日志。现在先将扫描进程加入本次 Windows Job 再恢复执行，基准测试依据任务输出区分停滞与进展。|在扫描器确实被暂停后终止基准进程。旧版扫描器仍存活，新版退出并成功重命名日志，两次独立对照进程均存活。真实 Git 审计覆盖完成、恢复和变更后的拒绝。[修复前](<H:/ecra-accept-20261128/evidence/benchmark-interrupt-suspended-before.json>) · [修复后](<H:/ecra-accept-20261128/evidence/benchmark-interrupt-suspended-after.json>) · [真实审计](<H:/ecra-accept-20261128/evidence/benchmark-progress-and-ownership-regression.xml>)|
+|I57 已签署变量的 OpenCode 会话清理超时|ecra/review_opencode_sessions.py 原先对完整服务说明设置短时限。现在通过鉴权状态接口及会话操作确认能力，同时核对截止期限、进程、归属、活动子会话和删除后的状态。|此前记录 DELETE_FAILED。真实端点返回未认证 401、已认证状态和指定会话。[原始失败](<H:/ecra-accept-20261128/evidence/R22A-offline-review-storage-measurement.json>) · [实际鉴权及会话读取](<H:/ecra-accept-20261128/evidence/candidate-maintenance-readiness-real.json>)|
+|I58 真实 ARM 扫描接近退出时被打包验收终止|scripts/validate_portable.py 只观察显式检查点，真实 ARM 命令没有传入。现在观察 stdout、stderr 和阶段文件，分别限制无进展和总耗时。真实退出码决定是否继续验证 ELF、Clang 写入者和扫描归档。|旧版在持续输出时仅收到 3 条，新版收到全部 14 条并取得退出码 2。4 项回归还覆盖卡死、总时限和无关子进程。[原正式打包退出](<H:/ecra-accept-20261128/evidence/r22-final.json>) · [旧标准流](<H:/ecra-accept-20261128/evidence/portable-live-output-before/proof.json>) · [新标准流](<H:/ecra-accept-20261128/evidence/portable-live-output-after/proof.json>) · [进程回归](<H:/ecra-accept-20261128/evidence/portable-standard-streams-ownership.xml>)|
+|QA09 启动或保存配置时验收器提前判失败|scripts/validate_context_forms.py 使用统一入口等待本次 Studio 发布可读会话。verify_profile_files.py 等待保存响应和随后读取的同一配置，再检查提示与 YAML。|同一版工作台的配置表单和项目资料两条真实界面流程均通过。[执行参数和收据](<H:/ecra-accept-20261128/evidence/r22-forms-observed.json>)|
+
+I57 的补偿使用原安装内同一份已签署记录和外部数据库。在独立 Python 进程中加载本次实际变更的维护模块，沿生产恢复入口执行。会话由 34 个变为 33 个，只有原先 DELETE_FAILED 的调用消失。其他 33 个会话、全部模型签署记录和静态库散列均已比对。跨目录直接打开旧安装的尝试被数据归属检查挡住。[精准清理及对照集合](<H:/ecra-accept-20261128/evidence/r24-owned-installation-signed-recovery/result.json>) · [安装归属边界](<H:/ecra-accept-20261128/evidence/r24-signed-cleanup-recovery/result.json>)
+
+相同的 56 项维护回归在冻结源码 SSD 副本通过，另有 9 个子用例。两个任务分别含 100、12 个变量，各 8 个 worker，原 300 秒时限下单独复测约 24 秒。繁忙机械盘上的原失败保留。压力用例使用模拟模型传输和真实本地归档。[原失败](<H:/ecra-accept-20261128/evidence/candidate-maintenance-contract-suite.xml>) · [原时限重跑](<H:/ecra-accept-20261128/evidence/r24-concurrent-maintenance-execution.json>)
+
+## I53–I55 真实证据与人工确认位置
+
+|问题|实际复现与影响|根因和修复|业务验证与兼容性|
+|---|---|---|---|
+|I53 模型错引具体更新位置|第一次回答引用花括号；另一次正确引用主循环第 18 行，却把第 5 行的函数声明当作中断自增。真实中断更新在第 10 行。[第一次签署](<H:/ecra-accept-20261128/evidence/R20A-actual-citation-before.json>) · [第二次实际输出](<H:/ecra-accept-20261128/evidence/R21A-model-mixed.json>)|ecra/review_contract.py 原来只识别完全错引的部分形式。协议 4 针对已证实可抢占、未受保护的直接标量更新对。当确认风险仅以这两个操作为据，实际源码必须支持两处更新。其他独立源码依据可以单独支持不同解释。ecra/review.py 在提示中给出确切位置。|两次都从原始静态库重新建包，保留原回答、旧协议和访问 ID；新协议要求重读源码。技术失败仍可重试。[旧版单测失败](<H:/ecra-accept-20261128/evidence/r22-one-site-before.xml>) · [花括号原文回放](<H:/ecra-accept-20261128/evidence/R22A-citation-braces.json>) · [函数声明原文回放](<H:/ecra-accept-20261128/evidence/R22A-citation-entry.json>) · [复核合同回归](<H:/ecra-accept-20261128/evidence/r22-review-regression.xml>)|
+|I54 点击继续后只有列表|同一真实批次的汇总、待办读取和用户点击交错。两个列表返回相同六个身份、相同版本，旧版最终未选择任何项。[两份原始响应与截图](<H:/ecra-accept-20261128/evidence/R21A-resume-overlap-ordered/receipt.json>)|studio/src/App.vue 原来对每次读取都递增序号，后台重复读取可使人工操作提前返回。现在同一批次、列表条件和结果版本共享在途读取；不同条件继续保持独立。|受控重排真实响应后显示 g_counter。静态库哈希和待办集合一致。另从配置、概览、筛选、详情进入，关闭重开后仍读取全部 16 项。[同一真实输入](<H:/ecra-accept-20261128/evidence/R22A-resume-overlap/receipt.json>) · [完整操作链](<H:/ecra-accept-20261128/evidence/R22A-result-cards/receipt.json>)|
+|I55 继续位置总在第一页寻找|F407 第三页记录 hpcd.Init.ep0_mps 后关闭重开，旧版改选第一页的 TimHandle.Instance。[修复前两次实际持久化](<H:/ecra-accept-20261128/evidence/R21A-page-three-identity-before/receipt.json>)|原工作台清零翻页偏移，只查首 50 项。ecra/studio/query.py、server.py 和 App.vue 现在在同一只读事务、相同待办筛选及排序下按规范身份和证据侧定位。已不在范围内的对象回到当前待办，避免误选同名变量。|同一 F407 冻结归档恢复 hpcd.Init.ep0_mps；关闭前及重开后偏移均为 100，对象身份、侧别、静态库校验值一致。[重开后的第三页和身份](<H:/ecra-accept-20261128/evidence/R22A-page-three-identity/receipt.json>)|
 
 ## 问题闭环
 
@@ -34,7 +202,7 @@
 
 Git 组合回归的 `git-checks.xml` 同时包含 4 个早期失败。对应三个真实目标测试和一个时钟比较测试分别重跑通过，以 `target-fastdisk.xml` 和 `clock-stable.xml` 为准。CMake 4.3.3 的来源及 Windows ICU 的系统归属可在上游核对。[Kitware CMake 4.3.3](https://github.com/Kitware/CMake/releases/tag/v4.3.3) · [Microsoft Windows ICU](https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu-)
 
-## 限制清理与可用性整改
+## 前期路径、缓存和复核整改
 
 |原限制或现象|阻碍的场景|实际保护目标|处理方式|用户现在怎样操作|实测证据|
 |---|---|---|---|---|---|
@@ -220,6 +388,16 @@ Windows 的物理设备已重新查询。20 项目标复测在 C 盘的发行源
 
 同一发行源码上已经实际重开保存的 Git 基准与工程，发起真实编译扫描并读回诊断 ZIP，打开覆盖详情后核对具体变量，连续导入和迁移同一旧归档两次。修改位于验收脚本，Studio 的业务行为和归档内容照旧。[Git 基准与重开](<H:/ecra-accept-20261128/evidence/R15A-git-picker-retry/receipt.json>) · [正式任务和诊断](<H:/ecra-accept-20261128/evidence/R15A-task-form-retry/receipt.json>) · [覆盖详情](<H:/ecra-accept-20261128/evidence/R15A-coverage-inspection-retry/receipt.json>) · [旧归档重复迁移](<H:/ecra-accept-20261128/evidence/R15A-degraded-retry/acceptance.json>)
 
+### R16 界面观察和隔离环境复测
+
+|观察到的失败|定位与调整|实测结果|
+|---|---|---|
+|普通令牌运行时，保存人工判定后仍有后台活动图标。早期浏览器检查提前退出。|核对选中变量的保存响应、已归档事件和重开后的来源。|本机 Windows 中等完整性令牌完成全流程，SID 为 S-1-16-8192。[复测记录](<H:/ecra-accept-20261128/evidence/R16A-medium-user-retry/receipt.json>)|
+|恢复上次位置时，页面仍在读取，检查脚本已判失败。|等待真实的已保存定位响应，再核对页面显示的变量。|重新进入结果页后定位到 g_counter。[保存位置与重开](<H:/ecra-accept-20261128/evidence/R16A-result-cards-retry/receipt.json>)|
+|1,000 个对象逐项判定时，第 88 次搜索在默认的 5 秒内还未显示。|检查当前检索词对应的真实请求及返回身份，然后核对同一变量的详情和写入事件。续跑前逐一核对已签署对象和静态库摘要。|隔离库中找回了连续的前 87 条真实记录，从第 88 个对象继续。最终进度在[逐项持久化记录](<H:/ecra-accept-20261128/evidence/R16A-many-resumed/receipt.json>)。|
+|Windows 拒绝为专用测试 VHD 自动分配盘符。|检查真实卷、映射盘和本登录会话的盘符。只有通过新镜像、磁盘及分区身份检查后，才分配空闲盘符。|本次使用 B 盘写至内核返回空间不足，恢复后核对归档，再卸载该镜像。[原失败](<H:/ecra-accept-20261128/evidence/user-disk-full-a-r16/lifecycle.json>) · [测试卷与卸载](<H:/ecra-accept-20261128/evidence/user-disk-full-a-r16-letters/lifecycle.json>) · [界面、原件和重试](<H:/ecra-accept-20261128/evidence/user-disk-full-a-r16-letters/evidence/acceptance.json>)|
+|打开后台任务详情时，资源预算场景在上一任务仍运行时尝试编辑。|先核实同一真实任务已结束，编辑时交付已收到的真实详情响应。|草稿继续显示手动 9 GiB，折叠状态和输入值均保留。[控件和快照](<H:/ecra-accept-20261128/evidence/R16A-completed-task-budget/receipt.json>)|
+
 ## I45 源码解压后无法沿使用说明找到历史验证和 F4 目标配置
 
 原 README 有三个链接指向提交中不存在的外部验证目录。修订后，H747、F103 链接指向随源码提供的历史记录，H745 链接直接指向可运行的双核验证。F4 目标说明在工作树中存在，但原重建源码清单未收录 `docs/fixes`，用户解压后无法阅读配置及自动识别说明。修正 `scripts/export_rebuild_source.py` 收录该目录的 Markdown 指南。真实源码目录中的 76 处本地引用均已逐项解析。源码 ZIP 导出时再次对归档成员解析这 76 处引用，同时核对 F4 自动选择的二级指南。[原始缺失位置](<H:/ecra-accept-20261128/evidence/r15-user-guide-links-before.json>) · [工作树逐链接回读](<H:/ecra-accept-20261128/evidence/r15-user-guide-links-after.json>) · [F4 配置和下一层指南回归](<H:/ecra-accept-20261128/evidence/r15-guide-regression.xml>) · [重建源码包核对](<H:/ecra-accept-20261128/evidence/r15-corrected-rebuild-source.json>)
@@ -228,3 +406,69 @@ Windows 的物理设备已重新查询。20 项目标复测在 C 盘的发行源
 |---|---|---|---|---|---|
 |原生测量强制保留 8 GiB，要求记录目录不存在|小工程测量、外部已有诊断目录|避免写满盘、隔离冷启动数据和已有证据|按实际余量和可选保留值处理，在所选目录创建专属记录|为 `--work` 选择已有文件夹，给冷测指定工具内的空数据槽|I43 的两次实测及回归|
 |源码 ZIP 排除 F4 配置指南|迁移后不清楚何时自动识别目标，何时显式指定|只交付构建输入、使用说明与教学资产|随源码提供相关 Markdown 指南，排除测试输出|解压后从 README 直接打开 F4 配置和自动选择说明|I45 的工作树和源码 ZIP 路径核查|
+
+## I46 任务日志中文跨页损坏，启动信息出现在编译输出尾部
+
+在已完成的 F407 批次中，磁盘日志为 13,471 字节，原文没有替换字符。旧接口按 255 字节读取 53 页，拼接后出现 24 个替换字符。同一文件一次读取能完整还原。任务头部位于文件偏移 13,339。[原文件、头部位置和失败收据](<H:/ecra-accept-20261128/evidence/native-log-api-before/receipt.json>)
+
+任务服务原先分别解码每个字节页。父进程启动工作进程前没有刷新头部缓冲。修正 ecra/studio/tasks.py 后，解码器读取前一页最多三个先行字节，完整字符在其终止字节所在页面显示。新任务先刷新头部再启动工作进程。原有字节游标继续有效，损坏输入和运行中的尾部分别处理。
+
+修正前后读取的原件 SHA-256 都是 e29b5e60af3b858424453ceb77765233533aefe8415e9eef0c0abfe3ed33c9e5。新版的 53 页拼接与原字节相同，替换字符数为 0。另测四字节字符、单字节分页、无效字节和运行中追加写入。[修正后逐页回读](<H:/ecra-accept-20261128/evidence/native-log-api-after/receipt.json>) · [任务日志回归](<H:/ecra-accept-20261128/evidence/r16-log-page-regression.xml>)
+
+修正源码默认分页实测使用 830 个真实 ARM TU，日志 234,231 字节、4 页。原文与界面拼接分别含 0 和 0 个替换字符。[页面、哈希和重载证据](<H:/ecra-accept-20261128/evidence/R16A-actual-native-long-log/receipt.json>)
+
+关闭实际服务、从另一工作目录重新打开后，再次逐页读取同一任务并核对原件摘要。[服务重开与双向回读](<H:/ecra-accept-20261128/evidence/R16A-reopened-utf8/receipt.json>)
+
+## I47 全量测试长期占用已经删除的临时构建目录盘符
+
+复现时，一个旧版全量 pytest 进程仍持有 15 个指向已删除测试目录的 Windows 盘符，同一登录会话的另一项真实构建路径测试无法获得兼容路径。现场核对了进程创建时间、父进程、源码树和原目标。在它没有执行中的编译器或 Git 子进程时结束该历史测试，系统释放了 15 个过期映射，系统卷、其他已有盘符和独立大工程参考进程仍在原位。历史测试保留原退出状态。[进程、盘符与释放后核对](<H:/ecra-accept-20261128/evidence/r16-retired-duplicate-design-suite.json>)
+
+根因是测试用例会在同一解释器中反复创建并删除私有 ECRA_PATH_ALIAS_ROOT，运行时的兼容路径句柄按进程寿命持有。日常扫描默认使用持续存在的工具目录。修正后的 pytest 清理钩子只关闭本用例取得、位于工具别名区的已删除临时目录句柄。仍存在的路径、其他进程持有的句柄和用户映射保持原有生命周期。交付位置为验收代码 tests/conftest.py。
+
+在同一 Windows 进程中连续执行两项测试。修改前，目录已删除但盘符仍指向旧目标。修改后，已删除映射释放，仍有效的另一映射及系统盘映射均经实际查询核对。另行重跑进程共享、崩溃释放和外部卷保护原用例，通过 1 项。[独立前后对照、命令和 JUnit](<H:/ecra-accept-20261128/evidence/R16A-test-alias-lifetime/receipt.json>) · [原有共享行为](<H:/ecra-accept-20261128/evidence/r16-recovered-drive-lifetime.xml>)
+
+## I48 至 I52 的问题闭环
+
+|编号|操作与影响|根因、修复和行为差异|修复前|修复后|
+|---|---|---|---|---|
+|I48|重新复核失败后重开，无法从复核中心查看上次签署的答案。|ReviewCenter 只显示本次回答。现按历史收据显示原结论及来源，当前技术失败继续计为失败。|[原始证据](<H:/ecra-accept-20261128/evidence/R16A-history-after-retry.json>)|[回归证据](<H:/ecra-accept-20261128/evidence/R19A-history-after-retry-checked.json>)|
+|I49|证据页前端回归出现异步引用错误。|studio/tests/evidence-interaction.test.mjs 没有装配真实页面已有的请求代次和错误状态，补入后复测用户选择的页签。|[原始证据](<H:/ecra-accept-20261128/evidence/r17-ui-regression.log>)|[回归证据](<H:/ecra-accept-20261128/evidence/migration-navigation-studio-regression.log>)|
+|I50|Windows 下重开工具，验收脚本偶尔无法读取会话文件。|scripts/validate_opencode_project.py 现在在原有截止期限内重读临时缺失或占用的文件，子进程退出和损坏 JSON 保留相应错误。|[原始证据](<H:/ecra-accept-20261128/evidence/r17-before-session-readiness-repair.json>)|[回归证据](<H:/ecra-accept-20261128/evidence/R17A-history-after-retry-checked.json>)|
+|I51|F103 已完成交叉编译和链接，Clang 在 6/20 个 TU 后因短暂共享拒绝中止。|ecra/resource_control.py 把写诊断花费的时间算作已用完的重试机会。现分别限制退避时间和真实读取次数。持续占用、损坏与取消继续产生对应状态。|[原始证据](<H:/ecra-accept-20261128/evidence/R17A-family-f103/receipt.json>)|[回归证据](<H:/ecra-accept-20261128/evidence/resource-final-read-attempts.xml>)|
+|I52|51 条真实迁移记录中，用户翻到最后一条，较早的刷新响应将列表改回前 50 条。|MigrationCenter.vue 仅采用最新请求的结果和错误，后台刷新保留目标页。随包前端已重建，迁移服务排序和数据库格式保持一致。|[原始证据](<H:/ecra-accept-20261128/evidence/R19A-migration-order-native-before/receipt.json>)|[回归证据](<H:/ecra-accept-20261128/evidence/R20A-migration-order/receipt.json>)|
+
+I51 的真实 F103 复测解析全部 20 个 TU，保留 58 个稳定对象。[真实编译、提取与归档](<H:/ecra-accept-20261128/evidence/R19A-f103-business.json>) · [独占句柄复现](<H:/ecra-accept-20261128/evidence/resource-lock-before.xml>)。
+
+## 限制清理与可用性整改的补充验证
+
+|原限制与用户场景|实际保护目标|自动处理与当前操作|实测依据|
+|---|---|---|---|
+|复核失败后界面隐藏历史答复|区分当前失败与原签署|可在复核中心查看两次状态、签名和原文|[失败后重开](<H:/ecra-accept-20261128/evidence/R19A-history-after-retry-checked.json>)|
+|瞬时占用和慢诊断迫使用户重跑整批|真实读取全部 TU 的控制信息|自动重读可恢复占用，持续异常保留原因|[恢复、取消与持续占用](<H:/ecra-accept-20261128/evidence/resource-final-read-attempts.xml>)|
+|迟到刷新迫使用户再次翻页|保持选定页和记录身份一致|正常点击上一页、下一页，早先的响应返回后仍保留选定记录|[原始 51 条历史](<H:/ecra-accept-20261128/evidence/R20A-migration-order/receipt.json>)|
+
+## 低磁盘容量的隔离复测
+
+R26 的两组测试在系统盘临时剩余空间过低时有九项失败，实际报错来自快照或编译冻结的余量保护。原始结果和高余量卷对同一九项的重跑分别保留。[原 060 组](<H:/ecra-accept-20261128/evidence/r26-ssd-groups/060.json>) [原 061 组](<H:/ecra-accept-20261128/evidence/r26-ssd-groups/061.json>)
+
+## I61 复制文件失败后失去恢复入口
+
+原版实际复制时最后一个测试文件被独占。后台记录了失败和可恢复日志，界面轮询又遇到任务元数据短暂不可读，后续一直显示“复制记录无法读取”。再次用 Windows 独占同一条真实台账，释放后 15 秒内没有任何重新读取请求。[实际复制失败现场](<H:/ecra-accept-20261128/evidence/R27A-true-transfer-resume/receipt.json>) [同一条台账的受控重放](<H:/ecra-accept-20261128/evidence/R27A-transfer-refresh-before/receipt.json>)
+
+DataRootTransfer.vue 原来只轮询运行态，第一次得到 UNREADABLE 就永久停在临时状态。当前组件最多自动复查三次；仍被占用时允许点击“重新读取复制记录”。所有复查均读取原 ID，只有后台读出可恢复日志才显示恢复按钮。过期的请求无权替换当前所选记录。[39 项前端交互测试](<H:/ecra-accept-20261128/evidence/r28-front-end-tests.log>)
+
+A 独占 NTFS 记录后两种重读均显示原失败状态。原先已复制 194/195 个文件，重启后复用 194 个，最终签署记录和静态库均与原件一致。[任务、文件摘要、GUI 与恢复结果](<H:/ecra-accept-20261128/evidence/R28A-original-transfer-recovery/receipt.json>)
+
+## QA11 大型扫描安全停止后的验收器
+
+早期 H743 投入运行 20,108 秒，388 个 TU 全部完成提取。在整机提交额度只剩 1.98 GiB 时，任务按资源策略中断，未发布有效结果。旧界面验收器漏认 INTERRUPTED，会继续等候。验收器现记录终态、原错误和任务身份。[任务、检查点和真实中断的回放](<H:/ecra-accept-20261128/evidence/r27-large-actual-interruption-and-watcher.json>)
+
+升级隔离的原源码安装时，逐个核对旧版 1,026 个文件和升级版 1,027 个文件，保留原工作区。输入闭包、目标检查点、任务和配置库的摘要在升级前后相同。[原位升级的前后摘要](<H:/ecra-accept-20261128/evidence/r27-upgrade-retained-large.json>) [原任务按钮发起的重试](<H:/ecra-accept-20261128/evidence/R27A-large-scan/receipt.json>)
+
+## QA12 覆盖证据的精确跳转验收
+
+在 F407 的归档中，早期验收翻完三页后，固定五秒断言在详情标题出现前退出，当时没有采集目标请求的结果。当前验收从同一个按钮发起，等待该归档和 symbol_id 的单项及精确列表请求，检查 HTTP 成功、两个返回身份一致、列表只有一项，并验证标题及恢复位置。[原失败及当时页面](<H:/ecra-accept-20261128/evidence/R27A-coverage-drill/receipt.json>)
+
+源码版逐条读回 150 个关联身份。两次从点击到正确标题分别用时 1.047 和 1.406 秒。重启后保留原覆盖记录，两份原生静态库摘要相同。[逐次响应时间、身份与重开结果](<H:/ecra-accept-20261128/evidence/R28A-coverage-request-times/receipt.json>)
+
+给浏览器延迟交付原生 HTTP 200 的同一份结果后，原观察器再次在固定五秒处失败。新版等待两个真实读取完成后核对全部业务结果，两次原始响应字节摘要相同。[前后观察器、时长和原始字节摘要](<H:/ecra-accept-20261128/evidence/r28-coverage-observer-replay.json>)
