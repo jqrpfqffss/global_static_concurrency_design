@@ -16,6 +16,44 @@ from ecra.portable import audit_executable, check_cache, default_alias_root, rea
 from ecra.workspace import WorkspaceResolver
 
 
+@unittest.skipUnless(os.name == 'nt', 'Exercises the Windows batch entry point')
+class WindowsLauncherTests(unittest.TestCase):
+    def test_development_python_is_only_used_for_a_source_tree(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            tool = root / '中文 Portable'
+            tool.mkdir()
+            launcher = tool / 'ECRA.cmd'
+            shutil.copyfile(Path(__file__).resolve().parents[1] / launcher.name, launcher)
+            # The marker proves whether the development launcher was invoked.
+            invoked = root / 'development-python.log'
+            (tool / 'py.cmd').write_text(
+                '@echo off\n> "%ECRA_TEST_INVOCATION%" echo called\nexit /b 53\n',
+                encoding='ascii',
+            )
+            env = dict(os.environ, ECRA_TEST_INVOCATION=str(invoked))
+            cmd = Path(os.environ['SystemRoot']) / 'System32' / 'cmd.exe'
+
+            def start(argument):
+                line = f'{subprocess.list2cmdline([str(cmd)])} /d /s /c ""{launcher}" {argument}"'
+                return subprocess.run(line, cwd=root, env=env, capture_output=True, timeout=20)
+
+            source = start('--help')
+            self.assertEqual(source.returncode, 53)
+            self.assertTrue(invoked.is_file())
+            invoked.unlink()
+            for marker in ('portable-lock.json', 'FILES.sha256.json'):
+                identity = tool / marker
+                identity.write_text('{}', encoding='ascii')
+                for argument in ('--help', '--no-browser'):
+                    with self.subTest(marker=marker, argument=argument):
+                        result = start(argument)
+                        self.assertEqual(result.returncode, 3)
+                        self.assertIn(b'runtime\\python.exe', result.stderr.lower())
+                        self.assertFalse(invoked.exists())
+                identity.unlink()
+
+
 class WheelEntrypointTests(unittest.TestCase):
     def test_recorded_entry_must_follow_its_interpreter_after_moving(self):
         import base64

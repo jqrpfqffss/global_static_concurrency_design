@@ -7,6 +7,8 @@ if not defined PYTHONHASHSEED set "PYTHONHASHSEED=0"
 if exist "%~dp0runtime\python.exe" (
   set "ECRA_PY=%~dp0runtime\python.exe"
 ) else (
+  if exist "%~dp0portable-lock.json" goto missing_portable_python
+  if exist "%~dp0FILES.sha256.json" goto missing_portable_python
   set "ECRA_PY="
 )
 if "%~1"=="" goto studio
@@ -33,3 +35,8 @@ if not "%ECRA_STATUS%"=="0" (
   if "%~1"=="" pause
 )
 exit /b %ECRA_STATUS%
+:missing_portable_python
+>&2 echo ECRA Portable could not start. The embedded interpreter is missing at "%~dp0runtime\python.exe".
+>&2 echo Restore runtime\python.exe from the matching verified ECRA Portable ZIP and retry.
+if "%~1"=="" pause
+exit /b 3
