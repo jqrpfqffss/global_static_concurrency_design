@@ -1,0 +1,98 @@
+{
+  "workbooks": [
+    {
+      "file": "uat-filtered-120.xlsx",
+      "objects": 120,
+      "columns": [
+        "定义文件",
+        "变量／字段名",
+        "人工结论",
+        "确认说明",
+        "对象 ID",
+        "证据侧"
+      ],
+      "sheets": {
+        "导出说明与汇总": 14,
+        "变量总览": 120,
+        "访问证据": 120,
+        "人工确认历史": 16
+      },
+      "sha256": "57beb41ce72987cdd517959b27b4ed318aa69db5aa7c46017470177b3d23881e",
+      "text_ids": true,
+      "no_formulas": true,
+      "frozen_header": true,
+      "autofilter": true
+    },
+    {
+      "file": "uat-selected-2.xlsx",
+      "objects": 2,
+      "columns": [
+        "定义文件",
+        "变量／字段名",
+        "人工结论",
+        "确认说明",
+        "对象 ID",
+        "证据侧"
+      ],
+      "sheets": {
+        "导出说明与汇总": 14,
+        "变量总览": 2,
+        "访问证据": 2,
+        "人工确认历史": 3
+      },
+      "sha256": "8d42812d873c5026125307ea4abffaa13c946d9b6ea6e48c22b94c4a90cafcb2",
+      "text_ids": true,
+      "no_formulas": true,
+      "frozen_header": true,
+      "autofilter": true
+    },
+    {
+      "file": "uat-all-details-160.xlsx",
+      "objects": 160,
+      "columns": [
+        "变量／字段名",
+        "定义文件",
+        "定义行",
+        "存储类别",
+        "C 类型",
+        "原始静态分类",
+        "页面汇总结论",
+        "运行状态",
+        "复核判断（全部项）",
+        "人工结论",
+        "确认说明",
+        "确认人",
+        "处理状态",
+        "对象 ID",
+        "证据侧"
+      ],
+      "sheets": {
+        "导出说明与汇总": 15,
+        "变量总览": 160,
+        "访问证据": 160,
+        "OpenCode 复核详情": 180,
+        "人工确认历史": 19
+      },
+      "sha256": "8b4a5bda6ae2482a178817b58dee0596e63f3b84cdbb812960c9511d83feed0d",
+      "text_ids": true,
+      "no_formulas": true,
+      "frozen_header": true,
+      "autofilter": true
+    }
+  ],
+  "repeat_download_identical": true,
+  "original_package": {
+    "zip_integrity": true,
+    "delta_events": 1,
+    "ui_reimport_new_events": 0
+  },
+  "personal_jobs": {
+    "count": 5,
+    "completed": 4,
+    "cancelled": 1,
+    "scratch_removed": true,
+    "cancelled_has_no_artifact": true,
+    "committed_response_loss_created_one_job": true
+  },
+  "passed": true
+}

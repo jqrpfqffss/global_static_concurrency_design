@@ -15,7 +15,10 @@ def main(argv=None):
             stream.reconfigure(encoding='utf-8', errors='replace')
     parser = argparse.ArgumentParser(description='ECRA Studio 本地归档与人工确认工作台（开发预览）')
     parser.add_argument('--data-root', type=Path)
-    parser.add_argument('--port', type=int, default=0)
+    parser.add_argument('--port', type=int, default=None)
+    parser.add_argument('--mode', choices=['local','team'])
+    parser.add_argument('--team-name')
+    parser.add_argument('--new-team', action='store_true', help='将工作区副本建立为独立团队，撤销复制的访问凭据')
     parser.add_argument('--no-browser', action='store_true')
     parser.add_argument('--session-file', type=Path, help='自动验收使用；包含临时会话凭据')
     args = parser.parse_args(argv)
@@ -38,12 +41,46 @@ def _serve(args, selection, target):
     import uvicorn
     from .server import _create_app
     from ..config import TOOL_ROOT
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(('127.0.0.1', args.port))
-        sock.listen(128)
-        authority = '127.0.0.1:' + str(sock.getsockname()[1])
-        app = _create_app(selection['root'], token=None, authority=authority, startup=selection)
-        return _run_server(uvicorn, sock, authority, app, TOOL_ROOT, target, args.no_browser)
+    from .team import Team
+    from .instance import InstanceLease, lan_addresses
+    lease = InstanceLease(selection['root'])
+    if not lease.acquire():
+        import time
+        existing = None
+        for _ in range(40):
+            existing = lease.existing()
+            if existing: break
+            time.sleep(.1)
+        lease.close(owned=False)
+        if existing:
+            print('此工作目录已有服务：'+existing['url'],flush=True)
+            if not args.no_browser: webbrowser.open(existing['url'])
+            return 0
+        raise ValueError('同一工作目录的服务正在启动；请稍后再次打开启动器。')
+    try:
+        team = Team(selection['root'])
+        if args.new_team: team.fork()
+        mode = args.mode or team.setting('mode')
+        port = team.setting('port') if args.port is None else args.port
+        team.configure(dict(name=args.team_name or team.setting('name'),mode=mode,port=port))
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            host = '0.0.0.0' if mode=='team' else '127.0.0.1'
+            try: sock.bind((host,port))
+            except OSError:
+                sock.bind((host,0))
+                print(f'端口 {port} 不可用，已自动选择空闲端口。',flush=True)
+            sock.listen(128)
+            actual = sock.getsockname()[1]
+            authority = '127.0.0.1:' + str(actual)
+            addresses = lan_addresses() if mode=='team' else []
+            authorities = [authority, 'localhost:'+str(actual), *[ip+':'+str(actual) for ip in addresses]]
+            app = _create_app(selection['root'], token=None, authority=authority, startup=selection,
+                              authorities=authorities, serving_mode=mode)
+            lease.publish(dict(url='http://'+authority+'/#session='+app.state.session_token,pid=os.getpid()))
+            for ip in addresses: print('成员访问地址：http://'+ip+':'+str(actual)+' （个人邀请在网页“团队服务”创建）',flush=True)
+            return _run_server(uvicorn, sock, authority, app, TOOL_ROOT, target, args.no_browser)
+    finally:
+        lease.close()
 
 
 def _run_server(uvicorn, sock, authority, app, tool, target, no_browser):

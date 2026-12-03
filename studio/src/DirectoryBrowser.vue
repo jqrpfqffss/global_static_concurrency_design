@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {personalLocal,personalSession} from "./personalStorage"
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { api } from './api'
 import WorkspaceDialog from './WorkspaceDialog.vue'
@@ -49,7 +50,7 @@ async function accept(){
  try{
   const result=await api('/profiles/directories','POST',{path,root:props.root,limit:1,kind:props.kind})
   if(result.mode!==(fileMode.value?'file':'directory')||result.changed)throw Error('目录已变化，请重新打开并核对后选择。')
-  try{localStorage.setItem(key,JSON.stringify([result.parent&&fileMode.value?result.parent:result.path,...recent.value.filter(x=>x!==(fileMode.value?result.parent:result.path))].slice(0,8)))}catch{}
+  try{personalLocal.setItem(key,JSON.stringify([result.parent&&fileMode.value?result.parent:result.path,...recent.value.filter(x=>x!==(fileMode.value?result.parent:result.path))].slice(0,8)))}catch{}
   emit('selected',{path:result.path,relative:result.relative})
  }catch(e:any){error.value=e.message}finally{loading.value=false}
 }
@@ -71,7 +72,7 @@ async function rowKey(event:KeyboardEvent,index:number){
  const delta=event.key==='ArrowDown'?1:event.key==='ArrowUp'?-1:0
  if(delta||['Home','End'].includes(event.key)){event.preventDefault();const i=event.key==='Home'?0:event.key==='End'?state.value.items.length-1:Math.max(0,Math.min(state.value.items.length-1,index+delta));choose(state.value.items[i],false);await nextTick();list.value?.querySelectorAll<HTMLButtonElement>('.directory-row')[i]?.focus()}
 }
-onMounted(()=>{try{recent.value=JSON.parse(localStorage.getItem(key)||'[]').filter((x:any)=>typeof x==='string'&&allowed(x)).slice(0,8)}catch{};read(props.start)})
+onMounted(()=>{try{recent.value=JSON.parse(personalLocal.getItem(key)||'[]').filter((x:any)=>typeof x==='string'&&allowed(x)).slice(0,8)}catch{};read(props.start)})
 </script>
 <template>
  <WorkspaceDialog :title="title" @close="emit('close')" @keydown="keyboard">

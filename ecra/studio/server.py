@@ -85,7 +85,7 @@ def create_app(data_root=None, *, token=None, authority='127.0.0.1:8765'):
 
 
 @_startup_barrier
-def _create_app(data_root, *, token, authority, startup):
+def _create_app(data_root, *, token, authority, startup, authorities=None, serving_mode="local"):
     data = studio_data_root(data_root)
     data.mkdir(parents=True, exist_ok=True)
     from .tasks import TaskManager
@@ -106,20 +106,28 @@ def _create_app(data_root, *, token, authority, startup):
         try:
             yield
         finally:
+            await run_in_threadpool(excel_jobs.close)
             await run_in_threadpool(import_jobs.close)
             await run_in_threadpool(export_jobs.close)
             await run_in_threadpool(tasks.close)
+    from .team import Team, member_allowed
+    team = Team(data)
+    allowed_authorities = set(authorities or [authority])
+    from .excel_jobs import ExcelJobs
+    excel_jobs = ExcelJobs(data,team.instance)
     session = token or secrets.token_urlsafe(32)
     app = FastAPI(title='ECRA Studio', docs_url=None, redoc_url=None, openapi_url=None,
         default_response_class=JSONResponse, lifespan=lifespan)
     app.state.task_manager = tasks
     app.state.export_jobs = export_jobs
+    app.state.excel_jobs = excel_jobs
     app.state.import_jobs = import_jobs
     app.state.session_token = session
+    app.state.team = team
     app.state.data_root = data
     app.state.preference_warning = startup['warning']
     from .downloads import DownloadTickets
-    downloads=DownloadTickets(data/'exports');app.state.download_tickets=downloads
+    downloads=DownloadTickets(data/'exports',active=team.active);app.state.download_tickets=downloads
     settings = no_links(data/'settings'); settings.mkdir(exist_ok=True)
     device_path = no_links(settings/'device.json')
     if not device_path.exists():
@@ -137,15 +145,21 @@ def _create_app(data_root, *, token, authority, startup):
 
     @app.middleware('http')
     async def boundary(request, call_next):
-        if request.headers.get('host') != authority:
+        if request.headers.get('host') not in allowed_authorities:
             return JSONResponse(dict(error='Host 不属于本地 ECRA 会话'), status_code=403)
         origin = request.headers.get('origin')
-        if origin is not None and origin != 'http://' + authority:
+        if origin is not None and origin != 'http://' + request.headers.get('host', ''):
             return JSONResponse(dict(error='Origin 不属于本地 ECRA 会话'), status_code=403)
         if request.url.path.startswith('/api/'):
-            if not secrets.compare_digest(request.headers.get('x-ecra-session', ''), session):
-                return JSONResponse(dict(error='本地会话已失效，请从启动器重新打开'), status_code=401)
-            if request.method not in {'GET', 'HEAD'} and origin != 'http://' + authority:
+            credential = request.headers.get('x-ecra-session', '')
+            person = (dict(id='admin',name='主机管理员',role='admin') if secrets.compare_digest(credential,session)
+                      else team.authenticate(credential))
+            if person is None:
+                return JSONResponse(dict(error='个人访问已失效，请使用当前团队的邀请链接或从主机启动器打开'),status_code=401)
+            request.state.person = person
+            if person['role']!='admin' and not member_allowed(request.url.path,request.method):
+                return JSONResponse(dict(error='此操作需要主机管理员权限'),status_code=403)
+            if request.method not in {'GET', 'HEAD'} and origin != 'http://' + request.headers.get('host',''):
                 return JSONResponse(dict(error='写入操作缺少同源校验'), status_code=403)
         lease=None
         if request.url.path.startswith('/api/') and not request.url.path.startswith('/api/data-transfers'):
@@ -162,6 +176,8 @@ def _create_app(data_root, *, token, authority, startup):
 
     @app.exception_handler(Exception)
     async def errors(request, exc):
+        if isinstance(exc,PermissionError):
+            return JSONResponse(dict(error=str(exc)),status_code=403)
         # Persist actionable diagnostics without sending stack paths or local
         # secrets to arbitrary network clients. APIs expose domain errors.
         if isinstance(exc, (ValueError, OSError, KeyError, sqlite3.Error)):
@@ -238,12 +254,12 @@ def _create_app(data_root, *, token, authority, startup):
             return False
 
     @app.get('/api/bootstrap')
-    def bootstrap():
+    def bootstrap(request: Request):
         from .sample import sample_info
         import sys
         import ecra
         package = managed_root().parent/'VERSION.txt'
-        return dict(product='ECRA Studio', tool_root=str(managed_root().parent), data_root=str(data), device_id=device, protocol=1,
+        return dict(team=team.info(), person=request.state.person, cache_scope=team.instance+':'+(team.setting('audience') or team.instance)+':'+request.state.person['id'], product='ECRA Studio', tool_root=str(managed_root().parent), data_root=str(data), device_id=device, protocol=1,
             runtime=dict(python=sys.executable, module=str(Path(ecra.__file__).resolve()),
                          package_sha256=hashlib.sha256(package.read_bytes()).hexdigest() if package.is_file() else None),
             data_root_source=startup['source'], preference_warning=startup['warning'],
@@ -251,7 +267,38 @@ def _create_app(data_root, *, token, authority, startup):
             scan_pipeline='SQLITE_NATIVE_SCAN',
             capabilities=['archive_viewer', 'human_reviews', 'report_packages', 'review_delta', 'profile_validation', 'native_scan_tasks', 'legacy_json_import', 'real_build_preflight'],
             limits=['大型工程资源门禁及完整 U01–U24 尚未全部通过。',
-                    '归档内容校验不等于当前源码重新验证；确认者为用户声明，未经认证。'])
+                    '归档内容校验不等于当前源码重新验证；旧事件中的姓名仍为原始自报来源。'])
+
+    @app.get('/api/team')
+    def team_info(request: Request):
+        return dict(**team.info(),person=request.state.person,running=True,serving_mode=serving_mode,
+                    addresses=['http://'+a for a in sorted(allowed_authorities) if not a.startswith(('127.','localhost'))],
+                    local_address='http://'+authority,actual_port=int(authority.rsplit(':',1)[1]))
+
+    @app.put('/api/team')
+    def configure_team(payload: dict):
+        return dict(**team.configure(payload),message='设置已保存。使用方式或端口变化后，关闭启动窗口再打开 ECRA 即可生效。')
+
+    @app.get('/api/team/people')
+    def team_people():
+        return dict(items=team.people())
+
+    @app.post('/api/team/people')
+    def invite_person(payload: dict):
+        return team.invite(payload.get('name'))
+
+    @app.delete('/api/team/people/{ident}')
+    def revoke_person(ident: str):
+        team.revoke(ident)
+        return dict(revoked=True)
+
+    @app.get('/api/personal/{key}')
+    def personal_get(key: str, request: Request):
+        return team.preference(request.state.person['id'],key)
+
+    @app.put('/api/personal/{key}')
+    def personal_put(key: str, payload: dict, request: Request):
+        return team.preference(request.state.person['id'],key,payload)
 
     @app.get('/api/settings/data-root')
     def data_root_settings():
@@ -455,6 +502,42 @@ def _create_app(data_root, *, token, authority, startup):
             coverage=coverage,ai_state=ai_state,current_result=current_result,review_scope=review_scope,diff=diff,symbol_id=symbol_id,sort=sort,order=order,offset=offset,limit=limit,
             focus_symbol=focus_symbol,focus_side=focus_side)
 
+    @app.post('/api/scans/{scan_id}/symbols/query')
+    def query_symbols(scan_id: str, payload: dict):
+        from .filter_spec import query_options
+        from .query import QueryService
+        _,reviews=stores(scan_id)
+        return QueryService(scan_path(scan_id)).symbols(reviews=None if payload.get('identities_only') else reviews,**query_options(payload.get('query',{})),
+            offset=payload.get('offset',0),limit=payload.get('limit',50),
+            focus_symbol=payload.get('focus_symbol',''),focus_side=payload.get('focus_side','current'))
+
+    @app.get('/api/scans/{scan_id}/excel/options')
+    def excel_options(scan_id: str):
+        from .excel import FIELDS,DEFAULT,DETAILS
+        scan_path(scan_id)
+        return dict(fields=list(FIELDS.values()),defaults=DEFAULT,details=DETAILS)
+
+    @app.post('/api/scans/{scan_id}/excel/preview')
+    def excel_preview(scan_id: str,payload: dict):
+        from .excel import preview
+        return preview(scan_path(scan_id),payload)
+
+    @app.post('/api/scans/{scan_id}/excel/jobs',status_code=202)
+    def start_excel(scan_id: str,payload: dict,request: Request):
+        return excel_jobs.start(scan_path(scan_id),payload.get('spec'),payload.get('operation_id'),request.state.person,team.setting('name'))
+
+    @app.get('/api/excel-jobs')
+    def excel_history(request: Request):
+        return excel_jobs.history(request.state.person)
+
+    @app.get('/api/excel-jobs/{ident}')
+    def excel_status(ident: str,request: Request):
+        return excel_jobs.get(ident,request.state.person)
+
+    @app.post('/api/excel-jobs/{ident}/cancel')
+    def excel_cancel(ident: str,request: Request):
+        return excel_jobs.cancel(ident,request.state.person)
+
     @app.get('/api/scans/{scan_id}/result-revision')
     def result_revision(scan_id: str):
         from .query import QueryService
@@ -505,12 +588,12 @@ def _create_app(data_root, *, token, authority, startup):
         return coverage_service(scan_id).related(node,offset,limit)
 
     @app.get('/api/scans/{scan_id}/coverage/position')
-    def coverage_position(scan_id: str):
-        return stores(scan_id)[1].position('coverage')
+    def coverage_position(scan_id: str, request: Request):
+        return stores(scan_id)[1].position('coverage:'+team.instance+':'+request.state.person['id'])
 
     @app.put('/api/scans/{scan_id}/coverage/position')
-    def save_coverage_position(scan_id: str,payload: dict):
-        stores(scan_id)[1].position('coverage',payload)
+    def save_coverage_position(scan_id: str,payload: dict, request: Request):
+        stores(scan_id)[1].position('coverage:'+team.instance+':'+request.state.person['id'],payload)
         return dict(saved=True)
 
     @app.get('/api/scans/{scan_id}/records/{relation}')
@@ -596,32 +679,31 @@ def _create_app(data_root, *, token, authority, startup):
     def human(scan_id: str, symbol_id: str):
         _, reviews, symbol, fingerprint = review_subject(scan_id, symbol_id)
         from ..scan_persistence import result_revision
-        with reviews.connection() as conn:
+        with reviews.connection(write=False) as conn:
             return dict(fingerprint=fingerprint, result_revision=result_revision(conn),
                         **reviews.current(symbol, fingerprint, _connection=conn),
                         history=reviews.history(symbol, _connection=conn),
                         prior_reviews=reviews.prior(symbol, fingerprint, _connection=conn))
 
     @app.post('/api/scans/{scan_id}/human')
-    def save_human(scan_id: str, payload: dict):
+    def save_human(scan_id: str, payload: dict, request: Request):
         _, reviews, symbol, fingerprint = review_subject(scan_id, payload['symbol_id'], require_writable=True)
         if payload.get('fingerprint') != fingerprint:
             raise ValueError('确认依据不是当前完整证据，请重新打开变量')
-        arguments = dict(reviewer=payload['reviewer'], comment=payload.get('comment', ''), expected_heads=payload.get('expected_heads', []))
-        if payload.get('undo'):
-            event = reviews.undo(symbol, fingerprint, **arguments)
-        else:
-            event = reviews.append(symbol, fingerprint, decision=payload['decision'],
-                handling_status=payload.get('handling_status', 'TODO'), resolve=payload.get('resolve', False), **arguments)
-        return dict(saved=True, event=event)
+        person=request.state.person
+        try:
+            event=reviews.submit(symbol,fingerprint,payload,actor=team.instance+':'+person['id'],reviewer=person['name'])
+        except ReviewConflict as exc:
+            return JSONResponse(dict(error=str(exc),code='REVIEW_CONFLICT',latest=reviews.current(symbol,fingerprint)),status_code=409)
+        return dict(saved=True,event=event)
 
     @app.get('/api/scans/{scan_id}/position')
-    def position(scan_id: str):
-        return stores(scan_id)[1].position('workbench')
+    def position(scan_id: str, request: Request):
+        return stores(scan_id)[1].position('workbench:'+team.instance+':'+request.state.person['id'])
 
     @app.put('/api/scans/{scan_id}/position')
-    def save_position(scan_id: str, payload: dict):
-        stores(scan_id)[1].position('workbench', payload)
+    def save_position(scan_id: str, payload: dict, request: Request):
+        stores(scan_id)[1].position('workbench:'+team.instance+':'+request.state.person['id'], payload)
         return dict(saved=True)
 
     @app.post('/api/import')
@@ -834,20 +916,36 @@ def _create_app(data_root, *, token, authority, startup):
             pending.rename(destination)
         return dict(path=str(destination), filename=name)
 
+    def download_owner(name,person):
+        if name.endswith('.xlsx'):
+            job=excel_jobs.get(name[:-5],person)
+            if job['state']!='COMPLETE':raise ValueError('文件尚未完整生成')
+            return job['result']['filename']
+        if person['role']!='admin':raise PermissionError('完整结果包由管理员管理；成员请使用 Excel 导出')
+        return name
+
+    def media(name):
+        return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' if name.endswith('.xlsx') else 'application/octet-stream'
+
     @app.get('/api/download/{name}')
-    def download(name: str):
-        return FileResponse(downloads.path(name), filename=name, media_type='application/octet-stream')
+    def download(name: str,request: Request):
+        filename=download_owner(name,request.state.person)
+        return FileResponse(downloads.path(name),filename=filename,media_type=media(name))
 
     @app.post('/api/download/{name}/ticket')
-    def download_ticket(name: str):
-        return downloads.issue(name)
+    def download_ticket(name: str,request: Request):
+        download_owner(name,request.state.person)
+        return downloads.issue(name,request.state.person['id'])
 
     @app.get('/export-download/{ticket}')
     def native_download(ticket: str):
         from .downloads import DownloadExpired
         try:path=downloads.resolve(ticket)
         except DownloadExpired as exc:return JSONResponse(dict(error=str(exc)),status_code=410)
-        return FileResponse(path,filename=path.name,media_type='application/octet-stream')
+        filename=path.name
+        if path.suffix=='.xlsx':
+            filename=excel_jobs.get(path.stem,dict(id='admin',role='admin'))['result']['filename']
+        return FileResponse(path,filename=filename,media_type=media(path.name))
 
     @app.get('/api/storage/policy')
     def storage_policy():

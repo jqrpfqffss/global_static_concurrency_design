@@ -1,0 +1,40 @@
+{
+  "root": "H:\\global_static_concurrency_design\\workspace\\.ecra\\pk\\3d87719cf70f\\qa\\test-tool\\workspace\\data-roots\\team-acceptance-fbefe7ec41",
+  "objects": 420,
+  "validation": "two local server processes; simulated archived AI; no second physical LAN PC; no real OpenCode",
+  "port_conflict_fallback": true,
+  "duplicate_launch_reused": true,
+  "query_seconds": [
+    0.13999999966472387,
+    0.14100000029429793,
+    0.14099999982863665,
+    0.14000000013038516,
+    0.125
+  ],
+  "save_seconds": [
+    0.20299999974668026,
+    0.25,
+    0.29699999978765845,
+    0.32799999974668026,
+    0.10999999986961484,
+    0.14100000029429793,
+    0.14100000029429793,
+    0.14000000013038516,
+    0.09299999987706542,
+    0.07799999974668026,
+    0.0940000000409782,
+    0.4850000003352761,
+    0.5470000002533197
+  ],
+  "save_errors": 0,
+  "excel_seconds": 7.45,
+  "queue_total_seconds": 10.562,
+  "peak_process_rss_bytes": 73072640,
+  "peak_job_space_bytes": 1688816,
+  "ai_archive_errors": [],
+  "cancelled_isolated": true,
+  "save_during_export_seconds": 0.5470000002533197,
+  "crash_restart": true,
+  "directory_move_identity_and_member_access": true,
+  "passed": true
+}

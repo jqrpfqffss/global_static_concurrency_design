@@ -1,5 +1,5 @@
 """Shared pagination/counting rules for Studio's three independent dimensions."""
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 from ..scan_store import EvidenceProvider, connect_readonly
@@ -63,7 +63,7 @@ class QueryService:
 
     def symbols(self, *, reviews=None, search='', classification='', human_decision='', handling_status='',
                 file='',function='',context='',coverage='',ai_state='',current_result='',review_scope='all',diff='',symbol_id='',sort='priority',order='asc',offset=0, limit=50,
-                focus_symbol='',focus_side='current'):
+                focus_symbol='',focus_side='current',filters=None,_connection=None):
         self.evidence._bounds(offset, limit)
         sorts={
             'priority':["CASE s.current_result WHEN 'CONFIRMED' THEN 0 WHEN 'LIKELY' THEN 1 WHEN 'UNKNOWN' THEN 2 ELSE 3 END"],
@@ -75,7 +75,8 @@ class QueryService:
         if not isinstance(sort,str) or sort not in sorts or order not in {'asc','desc'}:
             raise ValueError('列表排序只接受风险/名称/定义位置/待办优先级和升序/降序')
         ordering=','.join(field+' '+order.upper() for field in sorts[sort])+',s.ordinal ASC,s.evidence_side'
-        terms, args = [], []
+        from .filter_spec import clauses
+        terms, args = clauses(filters or {})
         if symbol_id:
             terms.append('s.symbol_id=?');args.append(symbol_id)
         if search:
@@ -112,8 +113,8 @@ class QueryService:
             elif ai_state in {'PENDING','DONE','TECH_FAILED','STALE','RUNNING'}:
                 terms.append("EXISTS(SELECT 1 FROM finding_results f WHERE f.symbol_id=s.symbol_id AND coalesce(f.ai_state,'PENDING')=?)");args.append(ai_state)
             else:raise ValueError('OpenCode状态筛选无效')
-        with closing(connect_readonly(self.path/'scan.db')) as conn:
-            self._attach_human(conn)
+        with (closing(connect_readonly(self.path/'scan.db')) if _connection is None else nullcontext(_connection)) as conn:
+            if _connection is None:self._attach_human(conn)
             source, values = self._result_rows(conn, terms, args, diff)
             total = conn.execute('SELECT count(*) FROM ('+source+')', values).fetchone()[0]
             if focus_symbol:
@@ -155,16 +156,16 @@ class QueryService:
 
     def _result_rows(self, conn, terms, args, diff):
         from .current_results import projection
-        if diff not in {'', 'selected', 'direct', 'conservative', 'changes', 'deleted', 'baseline', 'excluded'}:
+        if diff not in {'', 'selected', 'direct', 'conservative', 'changes', 'deleted', 'baseline', 'excluded', 'all_sides'}:
             raise ValueError('Git 差异筛选范围无效')
         def rows(cte, side, filters):
-            where = ' WHERE '+' AND '.join(filters) if filters else ''
+            where = (' WHERE '+' AND '.join(filters)).replace('__ECRA_SIDE__', "'"+side+"'") if filters else ''
             return f"SELECT * FROM ({cte} SELECT s.*, '{side}' AS evidence_side FROM current_results s{where})"
 
         sources, values = [], []
         if diff not in {'deleted', 'baseline'}:
             filters, current_args = list(terms), list(args)
-            if diff:
+            if diff and diff!='all_sides':
                 try:
                     key = ('conservative_symbol_ids' if diff=='conservative' else
                            'excluded_symbol_ids' if diff=='excluded' else 'selected_symbol_ids')
@@ -179,7 +180,7 @@ class QueryService:
                     raise ValueError('此扫描没有 Git 差异选择证据') from exc
             sources.append(rows(projection(HUMAN_HEADS), 'current', filters))
             values.extend(current_args)
-        if diff in {'changes', 'deleted', 'baseline'}:
+        if diff in {'changes', 'deleted', 'baseline', 'all_sides'}:
             try:
                 baseline_node = (self.diff_review.deleted_node() if diff=='deleted'
                                  else self.diff_review.reviewable_node())
@@ -195,7 +196,8 @@ class QueryService:
             # its selected objects. A current-only list must stay cheap.
             baseline = self.diff_review.baseline(require_deleted=diff=='deleted') if has_baseline_rows else None
             if baseline is not None:
-                conn.execute('ATTACH DATABASE ? AS baseline', (baseline.path.as_uri()+'?mode=ro',))
+                if not any(row[1]=='baseline' for row in conn.execute('PRAGMA database_list')):
+                    conn.execute('ATTACH DATABASE ? AS baseline', (baseline.path.as_uri()+'?mode=ro',))
                 sources.append(rows(projection(BASELINE_HEADS, include_ai=False), 'baseline', terms))
                 values.extend([baseline_node, *args])
         if not sources:

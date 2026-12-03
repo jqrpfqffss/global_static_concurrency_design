@@ -1,18 +1,26 @@
+import {ref} from 'vue'
+export const connectionState=ref('正在连接')
 const fragment = new URLSearchParams(location.hash.slice(1))
 if (fragment.get('session')) {
   sessionStorage.setItem('ecra-session', fragment.get('session')!)
   history.replaceState(null, '', location.pathname + location.search)
 }
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string) { super(message) }
+  constructor(message: string, readonly status: number, readonly code?: string, readonly detail?: any) { super(message) }
 }
 export async function api(path: string, method = 'GET', data?: unknown): Promise<any> {
-  const response = await fetch('/api' + path, {
-    method, headers: { 'X-ECRA-Session': sessionStorage.getItem('ecra-session') || '', 'Content-Type': 'application/json' },
+  let response:Response
+  const controller=new AbortController()
+  // A confirmation timeout keeps its exact operation for reconciliation. Long
+  // administrative operations retain their existing completion behavior.
+  const timeout=method==='POST'&&path.endsWith('/human')?setTimeout(()=>controller.abort(),30000):undefined
+  try { response = await fetch('/api' + path, {
+    method, signal:controller.signal, headers: { 'X-ECRA-Session': sessionStorage.getItem('ecra-session') || '', 'Content-Type': 'application/json' },
     body: data === undefined ? undefined : JSON.stringify(data)
-  })
+  }) } catch(e) { connectionState.value='连接中断，未提交草稿已保留';throw e } finally {clearTimeout(timeout)}
+  connectionState.value=response.status===401?'个人访问已失效':'已连接'
   const result = await response.json()
-  if (!response.ok) throw new ApiError(result.error || `请求失败 (${response.status})`, response.status, result.code)
+  if (!response.ok) throw new ApiError(result.error || `请求失败 (${response.status})`, response.status, result.code, result)
   return result
 }
 type UploadOptions = {
@@ -50,7 +58,7 @@ export function upload(path: string, file: File, options: UploadOptions = {}): P
   })
 }
 async function downloadUrl(path: string) {
-  if (!/^\/api\/download\/[a-f0-9]{32}\.ecra-(?:report|review-delta)$/.test(path)) throw new Error('导出文件地址无效，请重新导出')
+  if (!/^\/api\/download\/[a-f0-9]{32}\.(?:ecra-(?:report|review-delta)|xlsx)$/.test(path)) throw new Error('导出文件地址无效，请重新导出')
   const grant = await api(path.slice(4) + '/ticket', 'POST')
   const url = new URL(grant.download, location.origin)
   if (url.origin !== location.origin || !/^\/export-download\/[A-Za-z0-9_-]{43}$/.test(url.pathname) || url.search || url.hash) throw new Error('下载地址不属于本机会话')

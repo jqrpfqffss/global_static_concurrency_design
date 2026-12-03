@@ -287,12 +287,12 @@ class Acceptance:
                 raise ValueError(f'Git runtime differs from portable-lock.json: {text}')
             if not re.search(pattern, text):
                 raise ValueError(f'Version/distribution mismatch: {name}: {text}')
-        probe = """import sys, struct, json, sqlite3, ssl, multiprocessing, yaml
+        probe = """import sys, struct, json, sqlite3, ssl, multiprocessing, yaml, xlsxwriter
 from importlib.metadata import version
 from clang import cindex
 cindex.Index.create()
 assert struct.calcsize('P') == 8
-print(json.dumps({'python':sys.version.split()[0], 'PyYAML':version('PyYAML'), 'libclang':version('libclang'), 'libclang_loaded':True}))
+print(json.dumps({'python':sys.version.split()[0], 'PyYAML':version('PyYAML'), 'libclang':version('libclang'), 'libclang_loaded':True, 'XlsxWriter':version('XlsxWriter')}))
 """
         text = self.command('Python dependencies and AST', [self.python, '-B','-c',probe])
         result = json.loads(text)

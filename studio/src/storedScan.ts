@@ -1,10 +1,10 @@
 /** Browser hints are usable only for archives published in the active data directory. */
-type DataIdentity = { data_root: string; device_id?: string }
+type DataIdentity = { data_root: string; device_id?: string; cache_scope?:string }
 type ScanEntry = { scan_id: string }
 type Preferences = Pick<Storage, 'getItem' | 'setItem'>
 
 function directoryKey(identity: DataIdentity) {
-  return 'ecra-scan-directory:' + JSON.stringify([identity.data_root, identity.device_id || ''])
+  return 'ecra-scan-directory:' + JSON.stringify([identity.cache_scope || identity.device_id || '',identity.cache_scope?'':identity.data_root])
 }
 
 function deviceKey(identity: DataIdentity) {

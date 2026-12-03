@@ -291,7 +291,8 @@ class StudioAPITests(unittest.TestCase):
             self.assertTrue(self.client.put(base+'/coverage/position',json=position).json()['saved'])
             self.assertEqual(self.client.get(base+'/coverage/position').json(),position)
         provider=EvidenceProvider(path/'scan.db');reopened=ReviewStore(path/'reviews.db',provider.metadata())
-        self.assertEqual(reopened.position('coverage'),position)
+        self.assertEqual(reopened.position('coverage:'+self.client.app.state.team.instance+':admin'),position)
+        self.assertIsNone(reopened.position('coverage'))  # never recreate shared personal state
         self.assertIsNone(reopened.position('workbench'))
         self.assertEqual(sha256(path/'scan.db'),before)
 

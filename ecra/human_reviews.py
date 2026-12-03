@@ -1,9 +1,10 @@
 """Independent, append-only human decisions with explicit offline conflicts."""
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, closing
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
+import time
 import uuid
 
 DECISIONS = {'PENDING', 'CONFIRMED_RISK', 'CONFIRMED_SAFE', 'NEED_MORE_EVIDENCE', 'RECHECK_REQUIRED'}
@@ -67,6 +68,14 @@ CREATE TRIGGER IF NOT EXISTS prior_no_delete BEFORE DELETE ON prior_decisions BE
 """
 
 
+# Version 2 adds local authenticated receipts without altering any event payload.
+PRE_OPERATION_SCHEMA = SCHEMA
+SCHEMA += """
+CREATE TABLE IF NOT EXISTS operations (
+ actor TEXT NOT NULL, operation TEXT NOT NULL, request TEXT NOT NULL, event TEXT NOT NULL,
+ PRIMARY KEY(actor,operation));
+"""
+
 class ReviewConflict(ValueError):
     pass
 
@@ -77,7 +86,12 @@ class ReviewStore:
         self.binding = {key: binding[key] for key in ('scan_id', 'project_id', 'facts_hash', 'report_hash')}
         self.device = device or 'local-' + uuid.uuid4().hex
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.connection(initialize=True) as conn:
+        # Existing, fully upgraded ledgers only require a read transaction.
+        initialize = True
+        if self.path.is_file():
+            with closing(sqlite3.connect(self.path)) as probe:
+                initialize = not probe.execute("SELECT 1 FROM sqlite_master WHERE name='operations'").fetchone()
+        with self.connection(initialize=initialize, write=initialize) as conn:
             old = conn.execute('SELECT scan_id,project_id,facts_hash,report_hash FROM binding').fetchone()
             if old is None:
                 conn.execute('INSERT INTO binding VALUES (1,?,?,?,?)', tuple(self.binding.values()))
@@ -85,7 +99,7 @@ class ReviewStore:
                 raise ValueError('人工记录不属于此扫描/完整证据，拒绝覆盖')
 
     @contextmanager
-    def connection(self, *, initialize=False):
+    def connection(self, *, initialize=False, write=True):
         from .storage_activity import DataActivity, review_data_root
         data_root=review_data_root(self.path)
         activity=DataActivity(data_root) if data_root else nullcontext()
@@ -96,11 +110,23 @@ class ReviewStore:
                 conn.execute('PRAGMA trusted_schema=OFF')
                 conn.execute('PRAGMA synchronous=FULL')
                 if initialize:
+                    # SQLite can return BUSY immediately while two first opens
+                    # change journal mode; busy_timeout does not cover that
+                    # lock upgrade. Retry only this pre-transaction operation.
+                    deadline = time.monotonic() + 10
+                    while True:
+                        try:
+                            conn.execute('PRAGMA journal_mode=WAL').fetchone()
+                            break
+                        except sqlite3.OperationalError as exc:
+                            if str(exc) not in ('database is locked', 'database table is locked') or time.monotonic() >= deadline:
+                                raise
+                            time.sleep(0.05)
                     # Python's executescript commits any existing transaction first.
                     # Start inside the script so schema changes and binding commit together.
                     conn.executescript('BEGIN IMMEDIATE;\n' + SCHEMA)
                 else:
-                    conn.execute('BEGIN IMMEDIATE')
+                    conn.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
                 yield conn
                 conn.commit()
             except BaseException:
@@ -118,7 +144,7 @@ class ReviewStore:
             (symbol_id, fingerprint))]
 
     def current(self, symbol_id, fingerprint, *, _connection=None):
-        with (self.connection() if _connection is None else nullcontext(_connection)) as conn:
+        with (self.connection(write=False) if _connection is None else nullcontext(_connection)) as conn:
             return self._current(conn, symbol_id, fingerprint)
 
     def _current(self, conn, symbol_id, fingerprint):
@@ -139,7 +165,7 @@ class ReviewStore:
                     inherited=False, inherited_sources=[])
 
     def prior(self, symbol_id, fingerprint, *, _connection=None):
-        with (self.connection() if _connection is None else nullcontext(_connection)) as conn:
+        with (self.connection(write=False) if _connection is None else nullcontext(_connection)) as conn:
             return [json.loads(row[0]) for row in conn.execute(
                 'SELECT payload FROM prior_decisions WHERE symbol_id=? AND fingerprint=? ORDER BY source_scan', (symbol_id,fingerprint))]
 
@@ -151,7 +177,7 @@ class ReviewStore:
         if previous.binding['project_id']!=self.binding['project_id']:
             raise ValueError('不能关联其他工程的人工历史')
         old={}
-        with previous.connection() as conn:
+        with previous.connection(write=False) as conn:
             for (symbol,) in conn.execute('SELECT DISTINCT symbol_id FROM events ORDER BY symbol_id'):
                 if symbol.startswith(DELETED_REVIEW_PREFIX):
                     continue  # The decision applies to the deletion in its original comparison.
@@ -189,8 +215,8 @@ class ReviewStore:
         return inserted
 
     def append(self, symbol_id, fingerprint, *, decision, handling_status='TODO', reviewer,
-               comment='', expected_heads=(), resolve=False):
-        with self.connection() as conn:
+               comment='', expected_heads=(), resolve=False, _connection=None):
+        with (self.connection() if _connection is None else nullcontext(_connection)) as conn:
             heads = self._heads(conn, symbol_id, fingerprint)
             state = self._current(conn, symbol_id, fingerprint)
             actual = sorted(e['event_id'] for e in heads)
@@ -213,6 +239,40 @@ class ReviewStore:
             self._validate(event)
             self._insert(conn, event)
         return event
+
+    def submit(self, symbol, fingerprint, payload, *, actor, reviewer):
+        operation = payload.get('operation_id') or uuid.uuid4().hex
+        if not isinstance(operation, str) or not 16 <= len(operation) <= 128:
+            raise ValueError('操作 ID 无效')
+        # Exact request includes old heads; retry never refreshes them implicitly.
+        request = json.dumps(dict(payload, reviewer=reviewer, subject=symbol, evidence_fingerprint=fingerprint, binding=self.binding), sort_keys=True, ensure_ascii=True)
+        with self.connection() as conn:
+            old = conn.execute('SELECT request,event FROM operations WHERE actor=? AND operation=?',
+                               (actor,operation)).fetchone()
+            if old:
+                if old[0] != request:
+                    raise ValueError('同一操作 ID 携带不同内容，拒绝重复提交')
+                return json.loads(old[1])
+            args = dict(reviewer=reviewer, comment=payload.get('comment',''),
+                        expected_heads=payload.get('expected_heads',[]), _connection=conn)
+            if payload.get('undo'):
+                if not args['comment'].strip():
+                    raise ValueError('撤销需填写理由')
+                state = self.current(symbol,fingerprint,_connection=conn)
+                if state['conflict'] or (len(state['heads'])!=1 and not state['inherited']):
+                    raise ReviewConflict('没有可直接撤销的唯一确认')
+                head = state['heads'][0] if state['heads'] else None
+                history = {e['event_id']:e for e in self.history(symbol,_connection=conn)}
+                previous = history.get(head['parents'][0]) if head and len(head['parents'])==1 else None
+                args['comment'] = '撤销 '+(head['event_id'] if head else '沿用确认')+'：'+args['comment']
+                event = self.append(symbol,fingerprint,decision=previous['decision'] if previous else 'PENDING',
+                    handling_status=previous['handling_status'] if previous else 'TODO',**args)
+            else:
+                event = self.append(symbol,fingerprint,decision=payload['decision'],
+                    handling_status=payload.get('handling_status','TODO'),resolve=payload.get('resolve',False),**args)
+            conn.execute('INSERT INTO operations VALUES (?,?,?,?)',
+                         (actor,operation,request,json.dumps(event,ensure_ascii=True)))
+            return event
 
     def _validate(self, event):
         if not isinstance(event, dict) or set(event) not in (set(FIELDS), set(FIELDS)|{'evidence_parents'}):
@@ -291,7 +351,7 @@ class ReviewStore:
         return imported
 
     def history(self, symbol_id=None, *, _connection=None):
-        with (self.connection() if _connection is None else nullcontext(_connection)) as conn:
+        with (self.connection(write=False) if _connection is None else nullcontext(_connection)) as conn:
             query = 'SELECT payload FROM events'
             args = ()
             if symbol_id is not None:
@@ -316,7 +376,7 @@ class ReviewStore:
             comment=f"撤销 {head['event_id']}：{comment}", expected_heads=expected_heads)
 
     def position(self, name, value=None):
-        with self.connection() as conn:
+        with self.connection(write=value is not None) as conn:
             if value is not None:
                 conn.execute('INSERT INTO positions VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value',
                              (name, json.dumps(value, ensure_ascii=False)))

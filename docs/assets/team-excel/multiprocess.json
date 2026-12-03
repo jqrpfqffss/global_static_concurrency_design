@@ -1,0 +1,39 @@
+{
+  "root": "H:\\global_static_concurrency_design\\workspace\\data-roots\\team-acceptance-eb402c1c42",
+  "objects": 4200,
+  "validation": "two local server processes; simulated archived AI; no second physical LAN PC; no real OpenCode",
+  "port_conflict_fallback": true,
+  "duplicate_launch_reused": true,
+  "query_seconds": [
+    0.20300000021234155,
+    0.1869999999180436,
+    0.2190000000409782,
+    0.2190000000409782,
+    0.1869999999180436
+  ],
+  "save_seconds": [
+    0.14099999982863665,
+    0.15700000012293458,
+    0.06300000008195639,
+    0.2820000001229346,
+    0.14000000013038516,
+    0.2190000000409782,
+    0.15700000012293458,
+    0.1559999999590218,
+    0.125,
+    0.3130000000819564,
+    0.15700000012293458,
+    0.8130000000819564,
+    0.3130000000819564
+  ],
+  "save_errors": 0,
+  "excel_seconds": 58.64,
+  "queue_total_seconds": 64.984,
+  "peak_process_rss_bytes": 67928064,
+  "peak_job_space_bytes": 15127312,
+  "ai_archive_errors": [],
+  "cancelled_isolated": true,
+  "save_during_export_seconds": 0.3130000000819564,
+  "crash_restart": true,
+  "passed": true
+}

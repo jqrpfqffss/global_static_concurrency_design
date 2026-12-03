@@ -1,6 +1,11 @@
 <script setup lang="ts">
+import {personalLocal,personalSession} from "./personalStorage"
 import { computed, provide, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { api, ApiError, label, field } from './api'
+import { api, ApiError, label, field, connectionState } from './api'
+import TeamCenter from './TeamCenter.vue'
+import ExcelExport from './ExcelExport.vue'
+import AdvancedFilters from './AdvancedFilters.vue'
+import {operationId,copyText} from './personalStorage'
 import ExportProgress from './ExportProgress.vue'
 import { startExport } from './exportJobs'
 import ImportProgress from './ImportProgress.vue'
@@ -37,7 +42,7 @@ import EvidenceIdentity from './EvidenceIdentity.vue'
 import { ReviewDrafts } from './reviewDrafts'
 import { rememberStoredScan, restoreStoredScan } from './storedScan'
 import { createFilterUpdates } from './filterUpdates'
-const navigation = [ ['overview','项目概览'], ['projects','工程配置'], ['tasks','扫描任务'], ['variables','变量与风险'], ['coverage','覆盖与诊断'], ['opencode','OpenCode 复核'], ['reviews','人工确认'], ['history','历史与对比'], ['sharing','数据与共享'] ]
+const navigation = [ ['team','团队服务'], ['overview','项目概览'], ['projects','工程配置'], ['tasks','扫描任务'], ['variables','变量与风险'], ['coverage','覆盖与诊断'], ['opencode','OpenCode 复核'], ['reviews','人工确认'], ['history','历史与对比'], ['sharing','数据与共享'] ]
 const route = ref(location.hash.slice(2) || 'overview'), compact = ref(false)
 const bootstrap = ref<any>(null), scans = ref<any[]>([]), scan = ref(''), summary = ref<any>(null)
 const error = ref(''), notice = ref(''), busy = ref(false), loading = ref(false)
@@ -52,8 +57,21 @@ const multicoreRef=ref<InstanceType<typeof MulticoreCenter>|null>(null)
 const items = ref<any[]>([]), total = ref(0), offset = ref(0), search = ref(''), classification = ref(''), humanFilter = ref(''), selected = ref<any>(null)
 const defaultFilters=():Record<string,string>=>({handling_status:'',file:'',function:'',context:'',coverage:'',ai_state:'',current_result:'',diff:'',symbol_id:'',sort:'priority',order:'asc'})
 const extra=ref<Record<string,string>>(defaultFilters())
-const human = ref<any>(null), reviewer = ref(localStorage.getItem('ecra-reviewer') || ''), comment = ref(''), handling = ref('TODO')
-const drafts=new ReviewDrafts(), draftCount=ref(0), draftWarning=ref('')
+const advanced=ref<Record<string,string[]>>({}), exportSelection=ref<any[]>([])
+const exportQuery=computed(()=>({search:search.value,classification:classification.value,human_decision:humanFilter.value,review_scope:listScope(),...extra.value,filters:advanced.value}))
+const admin=computed(()=>bootstrap.value?.person?.role==='admin')
+function updateTeam(team:any){
+  if(!bootstrap.value||team.instance_id!==bootstrap.value.team.instance_id)return
+  bootstrap.value.team={...bootstrap.value.team,...team}
+  document.title=team.name+' · '+bootstrap.value.person.name+' · ECRA'
+}
+async function syncTeam(){try{updateTeam(await api('/team'))}catch{/* api retains the connection status; drafts stay untouched. */}}
+const visibleNavigation=computed(()=>navigation.filter(([id])=>admin.value||['team','overview','variables','reviews','coverage','history'].includes(id)))
+const conflictLatest=ref<any>(null),pendingOperation=ref<any>(null)
+function acceptLatest(){if(editing&&conflictLatest.value){editing.heads=headsKey(conflictLatest.value);human.value={...human.value,...conflictLatest.value};conflictLatest.value=null;draftWarning.value='已采用最新记录，草稿仍未提交。';drafts.update(editing.scan,editing.symbol,{comment:comment.value,handling:handling.value,fingerprint:editing.fingerprint,heads:editing.heads},editing.savedHandling)}}
+async function discardDraft(){if(editing)drafts.remove(editing.scan,editing.symbol);conflictLatest.value=null;await loadSelection(selected.value)}
+const human = ref<any>(null), reviewer = ref(personalLocal.getItem('ecra-reviewer') || ''), comment = ref(''), handling = ref('TODO')
+const drafts=new ReviewDrafts(), draftCount=ref(drafts.size), draftWarning=ref('')
 let editing:{scan:string,symbol:string,fingerprint:string,heads:string,savedHandling:string}|null=null
 let selectionGeneration=0
 const headsKey=(value:any)=>JSON.stringify((value.heads||[]).map((e:any)=>e.event_id).sort())
@@ -66,9 +84,9 @@ function leavingWithDrafts(event:BeforeUnloadEvent){if(drafts.size){event.preven
 const accesses = ref<any>(null), findings = ref<any>(null), staticFields = ref<any[]>([]), storage = ref<any>(null), fromCoverage=ref(false)
 const accessPageRequest = ref<symbol | null>(null)
 const accessPageError = ref('')
-const sourceLocation=ref<any>(null), split=ref(Number(localStorage.getItem('ecra-split'))||38)
-function resizeSplit(event:PointerEvent){const el=event.currentTarget as HTMLElement;if(event.type==='pointerdown')el.setPointerCapture(event.pointerId);if(event.buttons===1){const rect=el.parentElement!.getBoundingClientRect();split.value=Math.max(30,Math.min(46,100*(event.clientX-rect.left)/rect.width));localStorage.setItem('ecra-split',String(split.value))}}
-function splitKey(event:KeyboardEvent){if(['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();split.value=Math.max(30,Math.min(46,split.value+(event.key==='ArrowLeft'?-1:1)));localStorage.setItem('ecra-split',String(split.value))}}
+const sourceLocation=ref<any>(null), split=ref(Number(personalLocal.getItem('ecra-split'))||38)
+function resizeSplit(event:PointerEvent){const el=event.currentTarget as HTMLElement;if(event.type==='pointerdown')el.setPointerCapture(event.pointerId);if(event.buttons===1){const rect=el.parentElement!.getBoundingClientRect();split.value=Math.max(30,Math.min(46,100*(event.clientX-rect.left)/rect.width));personalLocal.setItem('ecra-split',String(split.value))}}
+function splitKey(event:KeyboardEvent){if(['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();split.value=Math.max(30,Math.min(46,split.value+(event.key==='ArrowLeft'?-1:1)));personalLocal.setItem('ecra-split',String(split.value))}}
 function openSource(location:any){sourceLocation.value=location;detailTab.value='source'}
 const detailTab=ref('access'), sourceRef=ref<any>(null), priorityItems=ref<any[]>([])
 const apiScan = computed(() => `/scans/${encodeURIComponent(scan.value)}`)
@@ -109,7 +127,7 @@ function translationUnitHint(item:any){
 }
 const selectedIndex=computed(()=>selected.value ? items.value.findIndex(item=>rowKey(item)===rowKey(selected.value)) : -1)
 const selectionAnchor=ref<{scan:string,row:string,query:string,position:number}|null>(null)
-function listIdentity(){return JSON.stringify([search.value,classification.value,humanFilter.value,listScope(),extra.value])}
+function listIdentity(){return JSON.stringify([search.value,classification.value,humanFilter.value,listScope(),extra.value,advanced.value])}
 function rememberSelectionPosition(item:any){
   const row=rowKey(item),index=items.value.findIndex(value=>rowKey(value)===row)
   if(index>=0)selectionAnchor.value={scan:scan.value,row,query:listIdentity(),position:offset.value+index}
@@ -127,7 +145,7 @@ async function adjacent(direction:number){await run(async()=>{
   if(nextOffset!==offset.value){offset.value=nextOffset;await loadList();if(!listAligned.value)return}
   const item=items.value[target-offset.value];if(item)await loadSelection(item)
 })}
-async function clearFilters(){search.value='';classification.value='';humanFilter.value='';extra.value=defaultFilters();await filter()}
+async function clearFilters(){advanced.value={};search.value='';classification.value='';humanFilter.value='';extra.value=defaultFilters();await filter()}
 function returnList(){selectionGeneration++;detailRevision.value='';detailError.value='';editing=null;selected.value=null;selectionAnchor.value=null;human.value=null;focusEvidence.value=false}
 const pending = computed(() => results.value?.pending_count || 0)
 const confirmation=(item:any)=>label(item.confirmation_state||item.human?.decision||'PENDING')
@@ -136,7 +154,7 @@ function listScope(){return route.value==='reviews'?(['CONFIRMED_RISK','CONFIRME
 const wizardStep = ref(1), projectName = ref(''), projectRoot = ref(''), projectCore=ref(''), buildMode = ref('cmake'), toolchain = ref(''), target = ref(''), variant = ref('Debug')
 const include = ref(''), exclude = ref(''), baseRef = ref(''), currentRef = ref('HEAD'), yaml = ref(''), profileCheck = ref<any>(null), profileList = ref<any[]>([]), profileId = ref(''), profileRevision = ref('')
 const includeUncommitted=ref(false)
-const savedYaml=ref(''),profileError=ref(''),taskFocus=ref(sessionStorage.getItem('ecra-task-focus')||'')
+const savedYaml=ref(''),profileError=ref(''),taskFocus=ref(personalSession.getItem('ecra-task-focus')||'')
 const requestedTask=ref('')
 const materialsRef=ref<InstanceType<typeof ReviewMaterials>|null>(null)
 const configInventory=ref<any[]>([])
@@ -170,9 +188,9 @@ async function openSample(){const origin=route.value;await run(async()=>{const r
 async function openScan(id:string){const origin=route.value;await run(async()=>{scan.value=id;await refresh();if(route.value===origin)go('overview')})}
 function newProject(){newProfile();go('projects')}
 const repeatProfile=computed(()=>currentScan.value?.mode==='LOCAL_SNAPSHOT'?profileList.value.find(p=>p.project_id===summary.value?.binding.project_id&&p.id===summary.value?.binding.profile_id):null)
-function rememberTask(id:string){taskFocus.value=id;sessionStorage.setItem('ecra-task-focus',id)}
+function rememberTask(id:string){taskFocus.value=id;personalSession.setItem('ecra-task-focus',id)}
 function openTasks(id?:string){if(id){rememberTask(id);requestedTask.value=id}go('tasks')}
-async function loadProfiles(){try{profileList.value=(await api('/profiles')).items;profileError.value=''}catch(e:any){profileList.value=[];profileError.value='本机配置读取失败：'+e.message}}
+async function loadProfiles(){if(!admin.value)return;try{profileList.value=(await api('/profiles')).items;profileError.value=''}catch(e:any){profileList.value=[];profileError.value='本机配置读取失败：'+e.message}}
 async function submitScan(profile:any){
   if(!profile)throw Error('没有可启动的已保存配置；请检查并保存当前配置。')
   const task=await createTask(profile,'scan',{preset:'auto'})
@@ -181,7 +199,7 @@ async function submitScan(profile:any){
 async function launchProfile(profile:any){if(!busy.value&&!taskCreationPending.value)await run(()=>submitScan(profile))}
 function go(path: string) { location.hash = '/' + path; route.value = path; compact.value = false; error.value = ''; notice.value = '' }
 function hashed() { route.value = location.hash.slice(2) || 'overview' }
-async function copyName() { if (selected.value) await navigator.clipboard.writeText(selected.value.name) }
+async function copyName() { if (selected.value) await copyText(selected.value.name) }
 async function revealActionError(){
   await nextTick()
   // WorkspaceDialog already presents this shared error outside its scroll body.
@@ -212,7 +230,7 @@ async function refresh() {
   catalogPending=false;scans.value=result.items
   if (restoreInitialSelection && bootstrap.value) {
     restoreInitialSelection = false
-    if (!scan.value) scan.value = restoreStoredScan(localStorage, bootstrap.value, scans.value)
+    if (!scan.value) scan.value = restoreStoredScan(personalLocal, bootstrap.value, scans.value)
   }
   if (!scan.value) scan.value=scans.value.find(x=>x.state!=='FAILED'&&x.can_open!==false)?.scan_id||''
   if(scan.value)await updateProjection(true)
@@ -243,12 +261,13 @@ async function readList(mine:number,key:string,base:string,expected:string,locat
   try {
     const params=new URLSearchParams({search:search.value,classification:classification.value,human_decision:humanFilter.value,offset:String(offset.value),limit:'50',...extra.value,review_scope:listScope()})
     if(location?.symbol_id){params.set('focus_symbol',location.symbol_id);params.set('focus_side',location.evidence_side||'current')}
-    let value=await api(base+'/symbols?'+params)
+    const fetchList=()=>api(base+'/symbols/query','POST',{query:exportQuery.value,offset:Number(params.get('offset')),limit:50,focus_symbol:location?.symbol_id||'',focus_side:location?.evidence_side||'current'})
+    let value=await fetchList()
     if(!current())return
     const last=value.total?Math.floor((value.total-1)/50)*50:0
     if(offset.value>last){
       params.set('offset',String(last))
-      value=await api(base+'/symbols?'+params)
+      value=await fetchList()
       if(!current())return
     }
     if(value.result_revision!==expected){
@@ -265,12 +284,13 @@ async function readList(mine:number,key:string,base:string,expected:string,locat
 }
 async function rememberList(){
   if(!listAligned.value)return
-  localStorage.setItem('ecra-filters-'+scan.value,JSON.stringify({search:search.value,classification:classification.value,human:humanFilter.value,extra:extra.value}))
+  personalLocal.setItem('ecra-filters-'+scan.value,JSON.stringify({search:search.value,classification:classification.value,human:humanFilter.value,extra:extra.value,advanced:advanced.value}))
   await api(apiScan.value+'/position','PUT',{symbol_id:selected.value?.symbol_id||'',evidence_side:selected.value?.evidence_side||'current',search:search.value,classification:classification.value,human_filter:humanFilter.value,offset:offset.value,extra:extra.value})
 }
 function restoreFilters(id:string){
+  advanced.value={};try{exportSelection.value=JSON.parse(personalLocal.getItem('excel-selection:'+id)||'[]')}catch{exportSelection.value=[]}
   search.value='';classification.value='';humanFilter.value='';extra.value=defaultFilters()
-  try{const state=JSON.parse(localStorage.getItem('ecra-filters-'+id)||'null');if(state){search.value=state.search||'';classification.value=state.classification||'';humanFilter.value=state.human||'';extra.value={...defaultFilters(),...state.extra}}}catch{}
+  try{const state=JSON.parse(personalLocal.getItem('ecra-filters-'+id)||'null');if(state){search.value=state.search||'';classification.value=state.classification||'';humanFilter.value=state.human||'';extra.value={...defaultFilters(),...state.extra};advanced.value=state.advanced||{}}}catch{}
 }
 const textFilterUpdates=createFilterUpdates(()=>{void filter()})
 function submitTextFilter(event:KeyboardEvent){if(event.isComposing)return;event.preventDefault();void filter()}
@@ -319,7 +339,7 @@ async function loadSelection(item: any, remember=true) {
     const sameSelection=selected.value&&rowKey(selected.value)===rowKey(item)&&detailScan.value===subject
     rememberSelectionPosition(item)
     detailRevision.value='';detailError.value=''
-    editing=null;selected.value=item;human.value=null;comment.value='';handling.value='TODO';draftWarning.value=''
+    conflictLatest.value=null;pendingOperation.value=JSON.parse(personalSession.getItem('review-operation:'+subject+':'+item.symbol_id)||'null');editing=null;selected.value=item;human.value=null;comment.value='';handling.value='TODO';draftWarning.value=''
     staticFields.value=[];findings.value=null;sourceRef.value=null
     if (!sameSelection) {
       accessPageRequest.value=null
@@ -346,8 +366,8 @@ async function loadSelection(item: any, remember=true) {
         const draft=drafts.get(subject,item.symbol_id),heads=headsKey(review)
         comment.value=draft?.comment||'';handling.value=draft?.handling||review.handling_status
         if(draft&&(draft.fingerprint!==review.fingerprint||draft.heads!==heads))draftWarning.value='草稿对应的证据或人工记录已变化。文字已保留，请重新核对后再确认。'
-        editing={scan:subject,symbol:item.symbol_id,fingerprint:!remember&&draft?draft.fingerprint:review.fingerprint,
-                 heads:!remember&&draft?draft.heads:heads,savedHandling:review.handling_status}
+        editing={scan:subject,symbol:item.symbol_id,fingerprint:draft?draft.fingerprint:review.fingerprint,
+                 heads:draft?draft.heads:heads,savedHandling:review.handling_status}
         return true
       } catch(e:any) {
         if(generation===selectionGeneration)detailError.value='选中对象证据更新失败，待同步。'+e.message
@@ -379,13 +399,24 @@ async function saveDecision(decision: string, undo = false) {
     if(!human.value||!editing||editing.scan!==detailScan.value||editing.symbol!==selected.value?.symbol_id)throw Error('当前对象证据尚未读完，请重新选择对象后再确认。')
     const submittedComment=comment.value,submittedScan=scan.value,subject=detailScan.value,submittedSymbol=selected.value.symbol_id,base=detailApi.value
     const sameSubject=()=>scan.value===submittedScan&&detailScan.value===subject&&selected.value?.symbol_id===submittedSymbol
-    const result = await api(base + '/human', 'POST', { symbol_id: submittedSymbol, fingerprint: editing.fingerprint,
-      decision, handling_status: handling.value, reviewer: reviewer.value, comment: submittedComment, expected_heads: JSON.parse(editing.heads), resolve: human.value.conflict, undo })
+    const operationKey='review-operation:'+subject+':'+submittedSymbol
+    const payload=pendingOperation.value||{operation_id:operationId(),symbol_id:submittedSymbol,fingerprint:editing.fingerprint,
+      decision,handling_status:handling.value,comment:submittedComment,expected_heads:JSON.parse(editing.heads),resolve:human.value.conflict,undo}
+    pendingOperation.value=payload;personalSession.setItem(operationKey,JSON.stringify(payload))
+    let result
+    try {result=await api(base+'/human','POST',payload)} catch(e:any) {
+      if(e instanceof ApiError&&e.status<500&&e.code!=='DATABASE_BUSY'){
+        pendingOperation.value=null;personalSession.removeItem(operationKey)
+        if(e.code==='REVIEW_CONFLICT'){conflictLatest.value=e.detail.latest;draftWarning.value='同一变量已被他人确认。你的输入已保留，请核对最新记录后选择重新提交或放弃。'}
+      } else {draftWarning.value='正在核对保存结果：响应尚未确认。草稿与原操作 ID 已保留，点击“核对保存结果”安全重试。'}
+      throw e
+    }
+    pendingOperation.value=null;personalSession.removeItem(operationKey)
     if (!result.saved) throw new Error('确认尚未提交')
     drafts.remove(subject,submittedSymbol);draftCount.value=drafts.size
     if(sameSubject()){editing=null;human.value=null;comment.value='';draftWarning.value=''}
     notice.value='已保存，静态分类保持独立。'
-    localStorage.setItem('ecra-reviewer', reviewer.value)
+    personalLocal.setItem('ecra-reviewer', reviewer.value)
     if(scan.value===submittedScan)await updateProjection(true)
   })
 }
@@ -520,7 +551,7 @@ function invalidateResult(message=''){
 }
 watch(scan, () => {
   invalidateResult()
-  if (bootstrap.value) rememberStoredScan(localStorage, bootstrap.value, scan.value)
+  if (bootstrap.value) rememberStoredScan(personalLocal, bootstrap.value, scan.value)
   fromCoverage.value=false;offset.value=0
   restoreFilters(scan.value)
 },{flush:'sync'})
@@ -552,13 +583,14 @@ async function syncDetail(revision:string, active:()=>boolean){
       if(!current())return
       if(review.result_revision!==revision){detailError.value='人工记录待同步。';return}
       if(drafts.get(detailScan.value,item.symbol_id)){
-        draftWarning.value='人工记录已在其它窗口变化。当前草稿和原提交依据已保留，请重新打开对象核对后保存。'
+        if(!pendingOperation.value){conflictLatest.value=review;draftWarning.value='人工记录已在其它窗口变化。当前草稿和原提交依据已保留，请核对最新记录。'}
       }else{
         editing=null;handling.value=review.handling_status
         editing={scan:detailScan.value,symbol:item.symbol_id,fingerprint:review.fingerprint,heads:headsKey(review),savedHandling:review.handling_status}
       }
       human.value=review
     }
+    if(drafts.get(detailScan.value,item.symbol_id)&&["current_result","result_source","ai_answer_count"].some(k=>meta[k]!==item[k]))draftWarning.value="此变量的归档分析依据已更新；草稿保留，请核对最新分析后确认。"
     selected.value={...item,...meta};detailRevision.value=revision;detailError.value=''
   }catch(e:any){if(current())detailError.value='选中对象更新失败，待同步。'+e.message}
 }
@@ -599,7 +631,7 @@ async function updateProjection(force:boolean){
   }
   await Promise.all(jobs)
 }
-let projectionPolling:symbol|null=null,projectionRefreshQueued=false,projectionTimer:ReturnType<typeof setInterval>|undefined
+let projectionPolling:symbol|null=null,projectionRefreshQueued=false,projectionTimer:ReturnType<typeof setInterval>|undefined,teamTimer:ReturnType<typeof setInterval>|undefined
 async function syncProjection(force=false){
   if(!catalogPending&&(!scan.value||invalidScan.value||summary.value?.legacy_degraded))return
   if(projectionPolling||busy.value){if(force)projectionRefreshQueued=true;return}
@@ -617,7 +649,7 @@ async function syncProjection(force=false){
     }
   }
 }
-function visible(){if(!document.hidden)void syncProjection(true)}
+function visible(){if(!document.hidden){void syncProjection(true);void syncTeam()}}
 function resultChanged(id?:string){
   if(!scan.value&&id)void readPage(refresh)
   else if(!id||id===scan.value)void readPage(()=>syncProjection(true))
@@ -626,31 +658,31 @@ watch(route,(value,previous)=>{
   if(value==='reviews'&&previous!=='reviews'){search.value='';classification.value='';humanFilter.value='';extra.value=defaultFilters();offset.value=0;listRequest++;loading.value=false;appliedListKey.value='';listRevision.value='';listError.value='';items.value=[];total.value=0;returnList()}
   if(value!=='tasks')requestedTask.value=''
   if(scan.value&&['overview','variables','reviews','opencode'].includes(route.value))readPage(()=>syncProjection(true))
-  if(route.value==='sharing'||route.value==='settings')readPage(async()=>{storage.value=await api('/storage')})
-  if(route.value==='projects')readPage(async()=>{profileList.value=(await api('/profiles')).items})
+  if(admin.value&&(route.value==='sharing'||route.value==='settings'))readPage(async()=>{storage.value=await api('/storage')})
+  if(admin.value&&route.value==='projects')readPage(async()=>{profileList.value=(await api('/profiles')).items})
 })
 
-onMounted(async () => { document.addEventListener('visibilitychange',visible);window.addEventListener('beforeunload',leavingWithDrafts); window.addEventListener('hashchange', hashed); window.addEventListener('keydown', keydown); restoreFilters(scan.value); await run(async () => { bootstrap.value = await api('/bootstrap');optionSpecs.value=(await api('/profiles/options')).items; await refresh() });projectionTimer=setInterval(()=>{if(!document.hidden)readPage(()=>syncProjection())},2000) })
-onUnmounted(() => { document.removeEventListener('visibilitychange',visible);if(projectionTimer)clearInterval(projectionTimer);window.removeEventListener('beforeunload',leavingWithDrafts); window.removeEventListener('hashchange', hashed); window.removeEventListener('keydown', keydown) })
+onMounted(async () => { document.addEventListener('visibilitychange',visible);window.addEventListener('beforeunload',leavingWithDrafts); window.addEventListener('hashchange', hashed); window.addEventListener('keydown', keydown); restoreFilters(scan.value); await run(async () => { bootstrap.value = await api('/bootstrap');document.title=bootstrap.value.team.name+' · '+bootstrap.value.person.name+' · ECRA';reviewer.value=bootstrap.value.person.name;if(admin.value)optionSpecs.value=(await api('/profiles/options')).items; await refresh() });projectionTimer=setInterval(()=>{if(!document.hidden)readPage(()=>syncProjection())},2000);teamTimer=setInterval(()=>{if(!document.hidden)void syncTeam()},10000) })
+onUnmounted(() => { document.removeEventListener('visibilitychange',visible);if(projectionTimer)clearInterval(projectionTimer);if(teamTimer)clearInterval(teamTimer);window.removeEventListener('beforeunload',leavingWithDrafts); window.removeEventListener('hashchange', hashed); window.removeEventListener('keydown', keydown) })
 </script>
 
 <template>
   <div class="shell">
     <aside id="studio-sidebar" :class="{ expanded: compact }"><div class="brand">ECRA <span>Studio</span></div><p class="brand-note">并发风险分析工作台</p>
-      <nav aria-label="主导航"><a v-for="[id,title] in navigation" :key="id" :href="'#/'+id" :aria-current="route===id ? 'page' : undefined" @click="go(id)">{{ title }}</a></nav>
-      <div class="sidebar-bottom"><a href="#/settings" @click="go('settings')">设置与验收状态</a><small>本地数据 · 中文<br>开发预览 · 发布门禁未通过</small></div>
+      <nav aria-label="主导航"><a v-for="[id,title] in visibleNavigation" :key="id" :href="'#/'+id" :aria-current="route===id ? 'page' : undefined" @click="go(id)">{{ title }}</a></nav>
+      <div class="sidebar-bottom"><a v-if="admin" href="#/settings" @click="go('settings')">设置与验收状态</a><small>本地数据 · 中文<br>开发预览 · 发布门禁未通过</small></div>
     </aside>
-    <div class="main-shell"><header><button class="menu" :aria-label="compact?'收起导航':'展开导航'" :aria-expanded="compact" aria-controls="studio-sidebar" @click="compact=!compact">☰</button><ScanIdentity :key="scan" :scan="scan" :binding="summary?.binding?.scan_id===scan?summary.binding:null" :identity="summary?.binding?.scan_id===scan?summary.identity:null" :mode="currentScan?.mode||''" :unavailable="!scanReady&&!!summaryError" /></header>
+    <div class="main-shell"><header><button class="menu" :aria-label="compact?'收起导航':'展开导航'" :aria-expanded="compact" aria-controls="studio-sidebar" @click="compact=!compact">☰</button><span class="team-context">{{bootstrap?.team.name}} · {{bootstrap?.person.name}} · {{connectionState}}</span><label class="scan-picker">工程／批次<select :value="scan" @change="openScan(($event.target as HTMLSelectElement).value)"><option v-for="s in scans.filter(r=>r.can_open!==false)" :value="s.scan_id">{{s.project_id||'工程'}} · {{s.scan_id}}</option></select></label><ScanIdentity :key="scan" :scan="scan" :binding="summary?.binding?.scan_id===scan?summary.binding:null" :identity="summary?.binding?.scan_id===scan?summary.identity:null" :mode="currentScan?.mode||''" :unavailable="!scanReady&&!!summaryError" /></header>
       <main :class="{'workbench-main':isWorkbench&&scanReady&&!summary?.legacy_degraded,'records-main':['coverage','history','opencode'].includes(route),'task-main':route==='tasks'}"><p v-if="bootstrap?.preference_warning" role="alert" class="banner warning">{{bootstrap.preference_warning}}</p><div v-if="isSample && ['overview','variables','coverage','opencode','reviews','sharing'].includes(route)" class="banner warning" role="note">{{bootstrap?.sample?.notice||'教学示例 · 真实扫描归档 · 非用户工程；未链接固件，无硬件验证。'}}</div><div v-if="error" ref="errorAlert" class="banner error" role="alert" tabindex="-1">{{ error }}</div><p v-if="summaryError" class="banner warning" role="alert">{{summaryError}}</p><div v-if="notice" class="banner" role="status">{{ notice }}</div><p v-if="busy" class="activity" role="status">正在提交或读取，请稍候…</p><p v-if="summary?.evidence_notice" class="banner warning" role="note">派生结果证据模式：{{summary.evidence_notice}}</p><div v-if="summary?.legacy_warning" class="banner warning" role="note">旧归档证据模式：{{summary.legacy_warning}} <button @click="go('sharing')">查看旧文件与复核历史</button></div>
-        <template v-if="route==='overview'">
+        <TeamCenter v-if="route==='team'" @changed="updateTeam"/><template v-else-if="route==='overview'">
           <div class="page-heading"><div><h1>{{ summary?.legacy_degraded?'查看未验证的旧原件':scan ? '先处理需要核实的变量' : '开始使用 ECRA Studio' }}</h1><p>{{ scan ? '静态、AI 与人工结论分别保留；归档不能替代当前源码核对。' : '选择工程配置，或导入同事发来的完整结果包。' }}</p></div><button v-if="scanReady&&!summary?.legacy_degraded" class="primary" :disabled="busy" @click="pending?continueReview():summary?.diff?showDiffImpacts():drillResult('')">{{pending?'继续人工确认':summary?.diff?'查看差异变量':'查看全部变量'}}</button></div>
           <section v-if="scan&&!scanReady" class="panel" role="status"><h2>{{summaryError?'当前结果未能读取':'正在读取结果'}}</h2><p>批次 {{scan}}。结果读取成功后才能查看变量和人工确认；已有数据和草稿保留。</p><p v-if="summaryError">{{summaryError}}</p><div class="actions"><button :disabled="busy" @click="run(refresh)">重试读取</button><button :disabled="busy" @click="go('history')">选择其他历史结果</button></div></section><section v-else-if="summary?.legacy_degraded" class="panel"><h2>未恢复可信静态证据，零可核验对象不等于零风险</h2><p>本归档只保存原有文件，不能生成变量安全结论、当前人工确认或重新复核。缺少内容不会从当前固件补造。</p><LegacyArchive :scan="scan" :degraded="true" /></section><template v-else-if="summary"><div class="banner warning">{{ label(summary.binding.state) }} · 原源码未重新验证。存在未知或待复核项时，不能形成全工程安全结论。</div>
             <ScanDiff v-if="summary.diff" :key="scan" :scan="scan" :diff="summary.diff" :busy="busy" @impacts="showDiffImpacts" @select="openDiffObject"/>
             <div class="cards"><button :disabled="busy" @click="drillResult('RISK')"><span>风险 / 疑似</span><strong class="SUSPECT">{{(results.result_counts.CONFIRMED||0)+(results.result_counts.LIKELY||0)}}</strong><small>确认 {{results.result_counts.CONFIRMED||0}} · 疑似 {{results.result_counts.LIKELY||0}}</small></button><button :disabled="busy" @click="drillResult('UNKNOWN')"><span>无法判断</span><strong>{{results.result_counts.UNKNOWN||0}}</strong></button><button :disabled="busy" @click="drillResult('SAFE')"><span>安全（静态 / OpenCode）</span><strong class="SAFE_PROVEN">{{results.result_counts.SAFE||0}}</strong><small>OpenCode {{results.safe_sources.OPENCODE||0}} · 静态 {{results.safe_sources.STATIC||0}}<template v-if="results.safe_sources.MIXED"> · 联合证据 {{results.safe_sources.MIXED}}</template></small></button><button :disabled="busy" @click="drillResult('',true)"><span>人工待确认</span><strong>{{pending}}</strong></button></div>
             <p class="muted">当前结论综合最新静态与 OpenCode 证据；安全/误报不进入人工待办。原始静态分类和人工签署记录分别保留。</p><p v-if="results.derived_static_classification_count" class="banner" role="note">此归档有 {{results.derived_static_classification_count}} 项未记录容器分类，已按保存的对象类型单列，不重复进入人工待办；请在成员变量中核对风险，既有人工记录保留。</p><p v-if="results.raw_human_counts.CONFIRMED_RISK||results.raw_human_counts.CONFLICT" class="banner warning">另有独立人工记录：<button v-if="results.raw_human_counts.CONFIRMED_RISK" @click="showHumanRecords('CONFIRMED_RISK')">人工确认有风险 {{results.raw_human_counts.CONFIRMED_RISK}}</button> <button v-if="results.raw_human_counts.CONFLICT" @click="showHumanRecords('CONFLICT')">人工记录冲突 {{results.raw_human_counts.CONFLICT}}</button>。请核对原签署依据；OpenCode 不会撤销人工记录。</p>
             <div class="overview-columns"><section class="panel"><h2>按优先级查看与处理</h2><p v-if="priorityError||priorityRevision!==summary.result_revision" role="status">{{priorityError||'优先处理项待同步…'}}</p><p v-else-if="!priorityItems.length">当前没有待人工确认的变量。</p><div v-for="item in priorityItems" :key="rowKey(item)" class="todo"><div><strong>{{ item.name }}</strong><p><span v-if="item.evidence_side==='baseline'" class="tag">{{objectEvents[item.diff_change?.object_event] || '基准侧证据'}}</span> <span class="tag">{{label(item.current_result)}}</span> <small>{{resultOrigin(item)}}</small> {{ item.definition_file }}:{{ item.definition_line }}</p></div><button @click="openOverviewEvidence(item)">查看证据</button></div><p class="muted">{{ summary.counting_basis }}</p></section><section class="panel"><h2>覆盖与未完成任务</h2><p>{{summary.diff?'差异变量':'本轮静态清单'}} {{ results.total }} 项</p><p v-if="pending">当前仍有 {{pending}} 个变量需要人工核实。</p><p v-else>当前没有待人工确认的变量。安全项已退出待办，覆盖边界仍需查看。</p><button @click="go('coverage')">查看覆盖缺口</button><h3>{{results.derived_static_classification_count?'静态分类与归档容器汇总（复核前）':'原始静态分类（复核前，独立保留）'}}</h3><p v-for="(count,state) in results.static_counts" :key="state">{{ label(String(state)) }}：{{ count }}</p></section></div>
-            <section class="panel"><h2>最近扫描与下一步</h2><p>当前归档 {{ scan }} · {{ currentScan?.profile_id }}</p><template v-if="repeatProfile"><p>按当前已保存配置启动新扫描：{{repeatProfile.id}} · 版本 {{repeatProfile.revision.slice(0,12)}}。扫描会重新核对真实输入，旧归档仍可打开。</p><button :disabled="busy||taskCreationPending" @click="launchProfile(repeatProfile)">按此配置重新扫描</button><p class="muted">使用自动预算；需要调整时进入扫描任务中心。</p></template><p v-else class="muted">{{profileError||'当前归档没有对应的本机已保存配置；可继续查看与确认，接入真实工程配置后才能启动扫描。'}}</p><p>查看证据 → 人工确认 → 导出标准包/增量 → 在其他电脑继续确认</p><button v-if="bootstrap?.sample?.available" :disabled="busy" @click="openSample">打开示例</button></section>
-          </template><section v-else class="panel empty"><h2>选择开始方式</h2><p>新建工程后按四步确认真实构建；也可导入历史结果，或先从真实教学归档熟悉证据与人工确认。</p><div class="actions"><button class="primary" :disabled="busy" @click="newProject">新建工程</button><button :disabled="busy" @click="go('sharing')">导入历史结果</button><button v-if="bootstrap?.sample?.available" :disabled="busy" @click="openSample">打开示例</button></div><p class="muted" v-if="bootstrap?.sample?.available">{{bootstrap.sample.notice}}</p><p v-else class="muted">内置示例暂不可用：{{bootstrap?.sample?.reason||'正在读取程序资产…'}}</p></section>
+            <section class="panel"><h2>最近扫描与下一步</h2><p>当前归档 {{ scan }} · {{ currentScan?.profile_id }}</p><template v-if="repeatProfile"><p>按当前已保存配置启动新扫描：{{repeatProfile.id}} · 版本 {{repeatProfile.revision.slice(0,12)}}。扫描会重新核对真实输入，旧归档仍可打开。</p><button :disabled="busy||taskCreationPending" @click="launchProfile(repeatProfile)">按此配置重新扫描</button><p class="muted">使用自动预算；需要调整时进入扫描任务中心。</p></template><p v-else class="muted">{{profileError||'当前归档没有对应的本机已保存配置；可继续查看与确认，接入真实工程配置后才能启动扫描。'}}</p><p>查看证据 → 人工确认 → 选择范围、字段和明细 → 导出 Excel</p><button v-if="admin&&bootstrap?.sample?.available" :disabled="busy" @click="openSample">打开示例</button></section>
+          </template><section v-else-if="!admin" class="panel empty"><h2>等待团队归档</h2><p>当前团队还没有扫描结果，请联系主机管理员扫描或导入。稍后刷新本页即可查看。</p><button @click="run(refresh)">刷新团队结果</button></section><section v-else class="panel empty"><h2>选择开始方式</h2><p>新建工程后按四步确认真实构建；也可导入历史结果，或先从真实教学归档熟悉证据与人工确认。</p><div class="actions"><button class="primary" :disabled="busy" @click="newProject">新建工程</button><button :disabled="busy" @click="go('sharing')">导入历史结果</button><button v-if="admin&&bootstrap?.sample?.available" :disabled="busy" @click="openSample">打开示例</button></div><p class="muted" v-if="bootstrap?.sample?.available">{{bootstrap.sample.notice}}</p><p v-else class="muted">内置示例暂不可用：{{bootstrap?.sample?.reason||'正在读取程序资产…'}}</p></section>
         </template>
         <template v-else-if="route==='projects'">
           <div class="page-heading"><div><h1>接入工程 · 确认真实构建与范围</h1><p>配置保存在独立数据根。可逐项填写，也可导入已有 YAML 后调整。</p></div><button :disabled="busy" @click="newProfile">新建工程配置</button></div>
@@ -668,8 +700,8 @@ onUnmounted(() => { document.removeEventListener('visibilitychange',visible);if(
         <template v-else-if="isWorkbench">
           <div class="page-heading"><div><h1>{{ route==='reviews' ? '人工确认工作台' : '变量与风险' }}</h1></div><div v-if="route==='reviews' && results" class="human-counts"><span>待人工 {{results.pending_count||0}}</span><span>无需人工 {{results.human_counts.NOT_REQUIRED||0}}</span></div><button v-if="route==='reviews' && scan" :disabled="busy" @click="continueReview">继续上次位置</button></div>
           <ScanDiff v-if="summary?.diff" :key="scan" :scan="scan" :diff="summary.diff" :busy="busy" compact @impacts="showDiffImpacts" @select="openDiffObject"/>
-          <WorkspaceDialog v-if="filtersOpen" title="筛选变量与风险" @close="closeFilters"><div class="filter-grid"><label>当前分析结论<select aria-label="当前分析结论" v-model="extra.current_result" :disabled="busy" @change="filter"><option value="">全部当前结论</option><option v-for="state in ['CONFIRMED','LIKELY','UNKNOWN','SAFE','SHARED_NO_REVIEW','CONTAINER','OUT_OF_BUILD','NON_STORAGE','INVENTORY']" :value="state">{{label(state)}}</option></select></label><label>原始静态分类<select aria-label="静态分类" :disabled="busy" v-model="classification" @change="filter"><option value="">全部静态分类</option><option v-for="state in ['SUSPECT','UNKNOWN','SAFE_PROVEN','SHARED_NO_REVIEW','CONTAINER','OUT_OF_BUILD','NON_STORAGE']" :value="state">{{ label(state) }}</option></select></label><label>人工状态<select aria-label="人工状态" :disabled="busy" v-model="humanFilter" @change="filter"><option value="">全部人工状态</option><option v-for="state in ['PENDING','CONFIRMED_RISK','CONFIRMED_SAFE','NEED_MORE_EVIDENCE','RECHECK_REQUIRED','CONFLICT']" :value="state">{{ label(state) }}</option></select></label><label>定义文件包含<input v-model="extra.file" :disabled="busy" @input="textFilterUpdates.schedule" @compositionstart="textFilterUpdates.cancel" @keydown.enter="submitTextFilter"></label><label>访问函数身份包含<input v-model="extra.function" :disabled="busy" @input="textFilterUpdates.schedule" @compositionstart="textFilterUpdates.cancel" @keydown.enter="submitTextFilter"></label><label>执行上下文 / IRQ 身份<input v-model="extra.context" :disabled="busy" @input="textFilterUpdates.schedule" @compositionstart="textFilterUpdates.cancel" @keydown.enter="submitTextFilter" placeholder="例如 main、usart；精确身份"></label><label>AI 复核状态<select aria-label="AI 复核状态" v-model="extra.ai_state" :disabled="busy" @change="filter"><option value="">全部 AI 状态</option><option v-for="state in ['PENDING','DONE','TECH_FAILED','CONFIRMED','LIKELY','REVIEWED_SAFE','FALSE_POSITIVE','NEED_MORE_CONTEXT','NOT_QUEUED']" :value="state">{{label(state)}}</option></select></label><label>风险处理状态<select aria-label="风险处理状态" v-model="extra.handling_status" :disabled="busy" @change="filter"><option value="">全部处理状态</option><option v-for="state in ['TODO','FIXING','TO_VERIFY','CLOSED','ACCEPTED_RISK','CONFLICT']" :value="state">{{label(state)}}</option></select></label><label>对象覆盖状态<select aria-label="对象覆盖状态" v-model="extra.coverage" :disabled="busy" @change="filter"><option value="">全部覆盖状态</option><option v-for="state in ['COMPLETE','PARTIAL','FAILED','UNKNOWN']" :value="state">{{label(state)}}</option></select></label><label>列表排序<select aria-label="列表排序" v-model="extra.sort" :disabled="busy" @change="filter"><option value="priority">风险优先</option><option value="name">变量名称（字典序）</option><option value="definition">定义位置</option><option value="review_priority">待办优先级</option></select></label><label>排序方向<select aria-label="排序方向" v-model="extra.order" :disabled="busy" @change="filter"><option value="asc">升序</option><option value="desc">降序</option></select></label></div><template #footer><span>{{listAligned?'匹配 '+total+' 项':'列表待同步'}} · 修改条件后自动查询</span><div class="actions"><button :disabled="busy" @click="clearFilters">清空筛选</button><button class="primary" @click="closeFilters">查看结果</button></div></template></WorkspaceDialog>
-          <div v-if="scanReady" ref="workbenchElement" class="workbench" :class="{'has-selection':!!selected,'focus-detail':focusEvidence&&!!selected}" :style="{'--list-width':split+'%','--workbench-min-height':minimumPaneHeight+'px'}"><section class="list-panel panel"><button v-if="fromCoverage" :disabled="busy" @click="go('coverage')">返回覆盖诊断</button><p v-if="extra.symbol_id" class="identity">精确定位：{{extra.symbol_id}} <button :disabled="busy" @click="extra.symbol_id='';filter()">清除精确定位</button></p><div class="list-filters"><form @submit.prevent="searchList"><label for="variable-search" class="sr-only">查找变量、文件或规范身份</label><input id="variable-search" v-model="search" :disabled="busy" placeholder="变量 / 文件 / symbol_id"><button :disabled="busy">搜索</button><button type="button" @click="filtersOpen=true">筛选</button></form><div class="filter-summary"><span :title="filterDescription">{{filterDescription}}</span><button :disabled="busy" @click="clearFilters">清空</button></div></div><p v-if="listError" class="banner warning" role="alert">{{listError}}</p><div class="symbol-list"><button v-for="item in (listMatches?items:[])" :key="rowKey(item)" :class="{selected:selected&&rowKey(selected)===rowKey(item)}" class="symbol" :disabled="busy" @click="select(item)"><strong>{{ item.name }}</strong><div><span v-if="item.evidence_side==='baseline'" class="tag">{{objectEvents[item.diff_change?.object_event] || '基准侧证据'}}</span><span class="tag" :class="item.current_result">{{label(item.current_result)}}</span><span class="tag" :class="item.confirmation_state">{{confirmation(item)}}</span><small>{{resultOrigin(item)}}<span v-if="item.human.decision!=='PENDING'"> · 人工记录：{{label(item.human.decision)}}</span></small></div><small>{{ item.definition_file ? item.definition_file+':'+(item.definition_line||'?') : '定义位置未记录' }}</small><small v-if="translationUnitHint(item)" class="translation-unit" :title="translationUnitHint(item)">编译单元：{{translationUnitHint(item)}}</small></button><p v-if="listAligned && !listError && !loading && !items.length">{{summary?.diff&&results.total===0 ? '本次没有可列出的差异变量。' : '没有匹配对象，请调整筛选。'}}</p></div><div class="page-controls"><span role="status">{{loading?'读取中…':!listAligned?'列表待同步…':`匹配 ${total} 项 · ${total?offset+1:0}–${Math.min(offset+50,total)}`}}</span><button :disabled="!listAligned || offset===0 || busy" @click="page(-1)">上一页</button><button :disabled="!listAligned || offset+50>=total || busy" @click="page(1)">下一页</button></div>
+          <WorkspaceDialog v-if="filtersOpen" title="筛选变量与风险" @close="closeFilters"><AdvancedFilters v-model="advanced" @change="filter"/><div class="filter-grid"><label>当前分析结论<select aria-label="当前分析结论" v-model="extra.current_result" :disabled="busy" @change="filter"><option value="">全部当前结论</option><option v-for="state in ['CONFIRMED','LIKELY','UNKNOWN','SAFE','SHARED_NO_REVIEW','CONTAINER','OUT_OF_BUILD','NON_STORAGE','INVENTORY']" :value="state">{{label(state)}}</option></select></label><label>原始静态分类<select aria-label="静态分类" :disabled="busy" v-model="classification" @change="filter"><option value="">全部静态分类</option><option v-for="state in ['SUSPECT','UNKNOWN','SAFE_PROVEN','SHARED_NO_REVIEW','CONTAINER','OUT_OF_BUILD','NON_STORAGE']" :value="state">{{ label(state) }}</option></select></label><label>人工状态<select aria-label="人工状态" :disabled="busy" v-model="humanFilter" @change="filter"><option value="">全部人工状态</option><option v-for="state in ['PENDING','CONFIRMED_RISK','CONFIRMED_SAFE','NEED_MORE_EVIDENCE','RECHECK_REQUIRED','CONFLICT']" :value="state">{{ label(state) }}</option></select></label><label>定义文件包含<input v-model="extra.file" :disabled="busy" @input="textFilterUpdates.schedule" @compositionstart="textFilterUpdates.cancel" @keydown.enter="submitTextFilter"></label><label>访问函数身份包含<input v-model="extra.function" :disabled="busy" @input="textFilterUpdates.schedule" @compositionstart="textFilterUpdates.cancel" @keydown.enter="submitTextFilter"></label><label>执行上下文 / IRQ 身份<input v-model="extra.context" :disabled="busy" @input="textFilterUpdates.schedule" @compositionstart="textFilterUpdates.cancel" @keydown.enter="submitTextFilter" placeholder="例如 main、usart；精确身份"></label><label>AI 复核状态<select aria-label="AI 复核状态" v-model="extra.ai_state" :disabled="busy" @change="filter"><option value="">全部 AI 状态</option><option v-for="state in ['PENDING','DONE','TECH_FAILED','CONFIRMED','LIKELY','REVIEWED_SAFE','FALSE_POSITIVE','NEED_MORE_CONTEXT','NOT_QUEUED']" :value="state">{{label(state)}}</option></select></label><label>风险处理状态<select aria-label="风险处理状态" v-model="extra.handling_status" :disabled="busy" @change="filter"><option value="">全部处理状态</option><option v-for="state in ['TODO','FIXING','TO_VERIFY','CLOSED','ACCEPTED_RISK','CONFLICT']" :value="state">{{label(state)}}</option></select></label><label>对象覆盖状态<select aria-label="对象覆盖状态" v-model="extra.coverage" :disabled="busy" @change="filter"><option value="">全部覆盖状态</option><option v-for="state in ['COMPLETE','PARTIAL','FAILED','UNKNOWN']" :value="state">{{label(state)}}</option></select></label><label>列表排序<select aria-label="列表排序" v-model="extra.sort" :disabled="busy" @change="filter"><option value="priority">风险优先</option><option value="name">变量名称（字典序）</option><option value="definition">定义位置</option><option value="review_priority">待办优先级</option></select></label><label>排序方向<select aria-label="排序方向" v-model="extra.order" :disabled="busy" @change="filter"><option value="asc">升序</option><option value="desc">降序</option></select></label></div><template #footer><span>{{listAligned?'匹配 '+total+' 项':'列表待同步'}} · 修改条件后自动查询</span><div class="actions"><button :disabled="busy" @click="clearFilters">清空筛选</button><button class="primary" @click="closeFilters">查看结果</button></div></template></WorkspaceDialog>
+          <ExcelExport v-if="scanReady" :key="scan" v-model="exportSelection" :scan="scan" :project="summary?.identity?.project_name||summary?.binding?.project_id" :query="exportQuery" :items="items" :total="total"/><div v-if="scanReady" ref="workbenchElement" class="workbench" :class="{'has-selection':!!selected,'focus-detail':focusEvidence&&!!selected}" :style="{'--list-width':split+'%','--workbench-min-height':minimumPaneHeight+'px'}"><section class="list-panel panel"><button v-if="fromCoverage" :disabled="busy" @click="go('coverage')">返回覆盖诊断</button><p v-if="extra.symbol_id" class="identity">精确定位：{{extra.symbol_id}} <button :disabled="busy" @click="extra.symbol_id='';filter()">清除精确定位</button></p><div class="list-filters"><form @submit.prevent="searchList"><label for="variable-search" class="sr-only">查找变量、文件或规范身份</label><input id="variable-search" v-model="search" :disabled="busy" placeholder="变量 / 文件 / symbol_id"><button :disabled="busy">搜索</button><button type="button" @click="filtersOpen=true">筛选</button></form><div class="filter-summary"><span :title="filterDescription">{{filterDescription}}</span><button :disabled="busy" @click="clearFilters">清空</button></div></div><p v-if="listError" class="banner warning" role="alert">{{listError}}</p><div class="symbol-list"><div v-for="item in (listMatches?items:[])" :key="rowKey(item)" class="selectable-symbol"><input type="checkbox" :aria-label="'勾选 '+item.name+' '+item.symbol_id+' '+item.evidence_side" :checked="exportSelection.some(r=>rowKey(r)===rowKey(item))" @change="exportSelection=($event.target as HTMLInputElement).checked?[...exportSelection,{symbol_id:item.symbol_id,evidence_side:item.evidence_side||'current'}]:exportSelection.filter(r=>rowKey(r)!==rowKey(item))"><button :class="{selected:selected&&rowKey(selected)===rowKey(item)}" class="symbol" :disabled="busy" @click="select(item)"><strong>{{ item.name }}</strong><div><span v-if="item.evidence_side==='baseline'" class="tag">{{objectEvents[item.diff_change?.object_event] || '基准侧证据'}}</span><span class="tag" :class="item.current_result">{{label(item.current_result)}}</span><span class="tag" :class="item.confirmation_state">{{confirmation(item)}}</span><small>{{resultOrigin(item)}}<span v-if="item.human.decision!=='PENDING'"> · 人工记录：{{label(item.human.decision)}}</span></small></div><small>{{ item.definition_file ? item.definition_file+':'+(item.definition_line||'?') : '定义位置未记录' }}</small><small v-if="translationUnitHint(item)" class="translation-unit" :title="translationUnitHint(item)">编译单元：{{translationUnitHint(item)}}</small></button></div><p v-if="listAligned && !listError && !loading && !items.length">{{summary?.diff&&results.total===0 ? '本次没有可列出的差异变量。' : '没有匹配对象，请调整筛选。'}}</p></div><div class="page-controls"><span role="status">{{loading?'读取中…':!listAligned?'列表待同步…':`匹配 ${total} 项 · ${total?offset+1:0}–${Math.min(offset+50,total)}`}}</span><button :disabled="!listAligned || offset===0 || busy" @click="page(-1)">上一页</button><button :disabled="!listAligned || offset+50>=total || busy" @click="page(1)">下一页</button></div>
           </section><div class="splitter" role="separator" aria-label="调整列表与证据宽度" aria-orientation="vertical" tabindex="0" :aria-valuenow="Math.round(split)" aria-valuemin="30" aria-valuemax="46" @pointerdown="resizeSplit" @pointermove="resizeSplit" @keydown="splitKey"></div><section class="detail-panel panel" :key="selected ? rowKey(selected) : ''"><template v-if="selected"><div class="detail-summary"><p v-if="detailError||detailRevision!==summary.result_revision" role="status" class="muted">{{detailError||'详情待同步…'}}</p><div class="detail-heading"><h2 :title="selected.name">{{ selected.name }}</h2><div class="actions"><button class="pane-toggle" @click="returnList">返回列表</button><button :disabled="busy||navigationTarget(-1)===null" @click="adjacent(-1)">上一项</button><button :disabled="busy||navigationTarget(1)===null" @click="adjacent(1)">下一项</button><button @click="focusEvidence=!focusEvidence">{{focusEvidence?'恢复双栏':'专注阅读'}}</button><button @click="copyName">复制全名</button></div></div><p v-if="translationUnitHint(selected)" class="identity" :title="translationUnitHint(selected)">编译单元：{{translationUnitHint(selected)}}</p><details class="object-identity"><summary>定义位置与完整身份</summary><p>{{selected.definition_file}}:{{selected.definition_line}}</p><p class="identity">{{selected.symbol_id}}</p></details><p class="conclusion">{{selected.evidence_side==='baseline'?'基准侧分析':'当前分析'}}：{{label(selected.current_result)}}（{{resultOrigin(selected)}}）；{{confirmation(selected)}}。<small><template v-if="selected.static_classification_derived">归档未记录本项静态分类；按已保存的对象类型显示容器汇总</template><template v-else>原始静态：{{label(selected.static_classification)}}</template>；人工记录：{{human?.decision==='PENDING'?'尚无人工记录':label(human?.decision||'PENDING')}}。归档证据不代表目标板实测。</small></p>
             <DiffObject v-if="selected.diff_change" :scan="scan" :change="selected.diff_change"/></div><div class="detail-tabs" role="tablist" aria-label="证据分组"><button v-for="[id,title] in [['ai','OpenCode结论'],['access','时序与访问'],['relations','调用与保护'],['source','归档源码'],['history','人工历史']]" role="tab" :aria-selected="detailTab===id" @click="detailTab=id">{{ title }}</button></div>
             <div class="detail-evidence"><button v-if="selected.ai_answer_count&&detailTab!=='ai'" @click="detailTab='ai'">查看最新OpenCode结论</button><p v-if="!selected.requires_human_review" class="banner">该对象无需人工确认，已从人工待办中排除；原始证据与人工记录仍可查看。</p><SymbolAI v-if="detailTab==='ai'" :scan="detailScan" :symbol="selected.symbol_id" :revision="summary.result_revision" :poll-cycle="pollCycle" @source="openSource"/>
@@ -679,18 +711,18 @@ onUnmounted(() => { document.removeEventListener('visibilitychange',visible);if(
             <section v-if="detailTab==='source' && sourceLocation" class="detail-group"><SourceViewer :scan="detailScan" :file="sourceLocation.file" :line="sourceLocation.line"/></section>
             <section v-show="detailTab==='history'" class="detail-group"><h3>不可变确认历史 · {{human?human.history.length+' 个本轮事件':'待同步'}}</h3><section v-if="human?.prior_reviews?.length" class="banner warning"><h4>{{ human?.inherited ? '完整输入与事实未变，沿用原人工确认' : human?.conflict ? '来源确认存在冲突，请显式解决' : '旧扫描确认保留为历史，当前证据须重新确认' }}</h4><details v-for="prior in human.prior_reviews"><summary>旧扫描 {{prior.binding.scan_id}} · {{prior.events.length}} 个原始事件</summary><article v-for="event in prior.events" class="history-event"><strong>{{label(event.decision)}}</strong><p>{{event.reviewer}} · {{event.timestamp}} · {{event.device}}</p><p>{{event.comment}}</p><small>旧证据指纹 {{event.fingerprint}}</small></article></details></section><article v-for="event in human?.history" class="history-event"><strong>{{ label(event.decision) }} · {{ label(event.handling_status) }}</strong><p>{{ event.reviewer }} · {{ event.timestamp }} · {{ event.device }}</p><p>{{ event.comment }}</p><small>{{ event.event_id }}</small></article></section>
             </div>
-            <section class="review-controls"><p v-if="!selected.requires_human_review&&['CONFIRMED_RISK','CONFLICT','RECHECK_REQUIRED'].includes(selected.human_record_decision)" class="banner warning" role="alert">当前分析无需人工确认，但原人工记录为 {{label(selected.human_record_decision)}}；记录仍然有效保留，请查看人工历史，必要时填写依据后更正。</p><p v-if="!reviewExpanded&&draftWarning" class="banner warning" role="alert">{{draftWarning}}</p><p v-if="!reviewExpanded&&human?.conflict" class="banner error" role="alert">人工确认存在冲突，请展开填写区并核对人工历史。</p><div class="review-toggle"><button type="button" :aria-expanded="reviewExpanded" @click="reviewExpanded=!reviewExpanded">{{reviewExpanded?'收起填写区':selected.requires_human_review?'填写人工确认':'人工记录（无需确认）'}}</button><span class="review-subject" aria-label="当前确认对象"><strong>{{summary?.identity?.project_name||'工程名称未记录'}} · {{selected.name}}</strong><span>{{selected.definition_file||'定义位置未记录'}}{{selected.definition_line?':'+selected.definition_line:''}} · 人工：{{confirmation(selected)}}</span><span v-if="translationUnitHint(selected)" :title="translationUnitHint(selected)">编译单元：{{translationUnitHint(selected)}}</span><span v-if="comment.trim()">当前对象有未提交依据</span></span></div><div v-show="reviewExpanded" class="review-content"><p v-if="draftCount" class="muted" role="status">本窗口 {{draftCount}} 份未提交草稿；切换对象保留，刷新/关闭前请提交。</p><p v-if="draftWarning" class="banner warning" role="alert">{{draftWarning}}</p><p v-if="!human" role="status">当前对象证据待同步，读取成功后可填写确认。</p><details v-if="human?.inherited" class="review-extra"><summary>已沿用原确认 · 展开来源</summary><p><strong>沿用：{{ label(human.decision) }}</strong><span v-for="origin in human.inherited_sources" :key="origin.event_id"> · {{ origin.reviewer }} · {{ origin.timestamp }} · 原扫描 {{ origin.scan_id }}</span>。可查看“人工历史”中的原依据，或填写理由撤销。</p></details><div v-if="human?.conflict" class="banner error">离线并行确认冲突：先核对“人工历史”，填写依据后显式合并全部分支。</div><div class="review-fields"><label>确认者<input aria-label="确认者" title="姓名或团队为未经认证的声明" v-model="reviewer" :disabled="busy || !human" placeholder="姓名或团队声明"></label><label>独立处理状态（不改变静态 / AI）<select v-model="handling" :disabled="busy || !human" aria-label="独立处理状态"><option v-for="state in ['TODO','FIXING','TO_VERIFY','CLOSED','ACCEPTED_RISK']" :value="state">{{ label(state) }}</option></select></label></div><label>依据 / 修改或撤销理由<textarea v-model="comment" :disabled="busy || !human" rows="3" :placeholder="human?.conflict ? '合并冲突必须填写核对依据或证据引用' : '确认无风险必须填写依据或证据引用'"></textarea></label></div><div v-show="reviewExpanded" class="decision-actions"><button :disabled="busy || !human || !reviewer.trim() || (human?.conflict && !comment.trim())" @click="saveDecision('CONFIRMED_RISK')">{{human?.conflict ? '合并冲突并确认有风险' : '确认有风险'}}</button><button :disabled="busy || !human || !reviewer.trim() || !comment.trim()" @click="saveDecision('CONFIRMED_SAFE')">{{human?.conflict ? '合并冲突并确认无风险' : '确认无风险'}}</button><button :disabled="busy || !human || !reviewer.trim() || (human?.conflict && !comment.trim())" @click="saveDecision('NEED_MORE_EVIDENCE')">{{human?.conflict ? '合并冲突并保留待核实' : '暂无法确认'}}</button><button :disabled="busy || !human || !comment.trim() || (!human?.heads?.length && !human?.inherited) || human?.conflict" @click="saveDecision('PENDING', true)">撤销上次确认</button></div></section>
-          </template><div v-else class="empty"><h2>选择左侧对象查看完整证据</h2><p>支持同名static的独立身份。Ctrl+F查找，Esc返回列表。</p><p v-if="draftCount" role="status">本窗口保留 {{draftCount}} 份未提交草稿，重新选择对应对象可继续填写。刷新/关闭前请提交。</p></div></section></div><section v-else-if="scan" role="status">当前批次等待读取。</section><section v-else class="panel empty">尚无结果包。请先从“数据与共享”导入。</section>
+            <section class="review-controls"><p v-if="!selected.requires_human_review&&['CONFIRMED_RISK','CONFLICT','RECHECK_REQUIRED'].includes(selected.human_record_decision)" class="banner warning" role="alert">当前分析无需人工确认，但原人工记录为 {{label(selected.human_record_decision)}}；记录仍然有效保留，请查看人工历史，必要时填写依据后更正。</p><p v-if="!reviewExpanded&&draftWarning" class="banner warning" role="alert">{{draftWarning}}</p><p v-if="!reviewExpanded&&human?.conflict" class="banner error" role="alert">人工确认存在冲突，请展开填写区并核对人工历史。</p><div class="review-toggle"><button type="button" :aria-expanded="reviewExpanded" @click="reviewExpanded=!reviewExpanded">{{reviewExpanded?'收起填写区':selected.requires_human_review?'填写人工确认':'人工记录（无需确认）'}}</button><span class="review-subject" aria-label="当前确认对象"><strong>{{summary?.identity?.project_name||'工程名称未记录'}} · {{selected.name}}</strong><span>{{selected.definition_file||'定义位置未记录'}}{{selected.definition_line?':'+selected.definition_line:''}} · 人工：{{confirmation(selected)}}</span><span v-if="translationUnitHint(selected)" :title="translationUnitHint(selected)">编译单元：{{translationUnitHint(selected)}}</span><span v-if="comment.trim()">当前对象有未提交依据</span></span></div><div v-show="reviewExpanded" class="review-content"><p v-if="draftCount" class="muted" role="status">本标签页 {{draftCount}} 份未提交草稿已保留；刷新可恢复，尚未提交。</p><p v-if="draftWarning" class="banner warning" role="alert">{{draftWarning}}</p><p v-if="!human" role="status">当前对象证据待同步，读取成功后可填写确认。</p><details v-if="human?.inherited" class="review-extra"><summary>已沿用原确认 · 展开来源</summary><p><strong>沿用：{{ label(human.decision) }}</strong><span v-for="origin in human.inherited_sources" :key="origin.event_id"> · {{ origin.reviewer }} · {{ origin.timestamp }} · 原扫描 {{ origin.scan_id }}</span>。可查看“人工历史”中的原依据，或填写理由撤销。</p></details><div v-if="human?.conflict" class="banner error">离线并行确认冲突：先核对“人工历史”，填写依据后显式合并全部分支。</div><div v-if="conflictLatest" class="banner warning"><h4>最新已提交记录</h4><p v-for="e in conflictLatest.heads">{{e.reviewer}} · {{e.timestamp}} · {{label(e.decision)}}<br>{{e.comment}}</p><p>我的待提交内容：{{comment}}</p><button @click="acceptLatest">已核对最新记录，保留草稿继续提交</button><button @click="run(discardDraft)">放弃我的草稿</button></div><div v-if="pendingOperation" role="status">保存结果待核对，原操作已保留。<button :disabled="busy" @click="saveDecision(pendingOperation.decision,pendingOperation.undo)">核对保存结果</button></div><div class="review-fields"><label>确认者<input aria-label="确认者" title="当前个人会话；由服务端记录" readonly v-model="reviewer" :disabled="busy || !human || !!pendingOperation" placeholder="姓名或团队声明"></label><label>独立处理状态（不改变静态 / AI）<select v-model="handling" :disabled="busy || !human || !!pendingOperation" aria-label="独立处理状态"><option v-for="state in ['TODO','FIXING','TO_VERIFY','CLOSED','ACCEPTED_RISK']" :value="state">{{ label(state) }}</option></select></label></div><label>依据 / 修改或撤销理由<textarea v-model="comment" :disabled="busy || !human || !!pendingOperation" rows="3" :placeholder="human?.conflict ? '合并冲突必须填写核对依据或证据引用' : '确认无风险必须填写依据或证据引用'"></textarea></label></div><div v-show="reviewExpanded" class="decision-actions"><button :disabled="busy || !human || !!pendingOperation || !!conflictLatest || !reviewer.trim() || (human?.conflict && !comment.trim())" @click="saveDecision('CONFIRMED_RISK')">{{human?.conflict ? '合并冲突并确认有风险' : '确认有风险'}}</button><button :disabled="busy || !human || !!pendingOperation || !!conflictLatest || !reviewer.trim() || !comment.trim()" @click="saveDecision('CONFIRMED_SAFE')">{{human?.conflict ? '合并冲突并确认无风险' : '确认无风险'}}</button><button :disabled="busy || !human || !!pendingOperation || !!conflictLatest || !reviewer.trim() || (human?.conflict && !comment.trim())" @click="saveDecision('NEED_MORE_EVIDENCE')">{{human?.conflict ? '合并冲突并保留待核实' : '暂无法确认'}}</button><button :disabled="busy || !human || !!pendingOperation || !!conflictLatest || !comment.trim() || (!human?.heads?.length && !human?.inherited) || human?.conflict" @click="saveDecision('PENDING', true)">撤销上次确认</button></div></section>
+          </template><div v-else class="empty"><h2>选择左侧对象查看完整证据</h2><p>支持同名static的独立身份。Ctrl+F查找，Esc返回列表。</p><p v-if="draftCount" role="status">本窗口保留 {{draftCount}} 份未提交草稿，重新选择对应对象可继续填写。刷新后可在本标签页恢复。</p></div></section></div><section v-else-if="scan" role="status">当前批次等待读取。</section><section v-else class="panel empty">尚无结果包。请先从“数据与共享”导入。</section>
         </template>
         <template v-else-if="route==='coverage'"><CoverageCenter v-if="scan&&summary" :key="scan" :scan="scan" :roots="summary.roots" @symbol="openCoverageSymbol"/><p v-else>{{scan?'正在读取当前归档；若读取失败，请查看上方诊断。':'尚无可查看的归档。'}}</p></template>
-        <template v-else-if="route==='history'"><HistoryCenter v-if="bootstrap" :data-root="bootstrap.data_root" :busy="busy" @open="openScan" @continue="continueReview" @symbol="openHistorySymbol" /></template>
+        <template v-else-if="route==='history'"><HistoryCenter :can-manage="admin" v-if="bootstrap" :data-root="bootstrap.data_root" :busy="busy" @open="openScan" @continue="continueReview" @symbol="openHistorySymbol" /></template>
         <template v-else-if="route==='sharing'"><div class="page-heading"><div><h1>数据与共享</h1><p>完整包可在无原固件的电脑查看归档并继续确认。导出可能含敏感代码与备注，请按团队规则分享。</p></div><button :disabled="busy" @click="sharingTab='multicore';multicoreRef?.open()">合并已有多核结果</button></div><div class="section-tabs" role="tablist" aria-label="数据与共享分组"><button v-for="[id,title] in [['exchange','结果交接'],['migration','旧结果迁移'],['storage','空间与清理'],['multicore','多核合并']]" role="tab" :aria-selected="sharingTab===id" @click="sharingTab=id;if(id==='multicore')multicoreRef?.open()">{{title}}</button></div><div v-show="sharingTab==='exchange'" class="overview-columns"><section class="panel"><h2>导入完整结果</h2><p>校验ZIP路径、数据库结构、全部证据哈希与人工历史后原子发布；失败保留已有数据。</p><label>选择 .ecra-report<input type="file" accept=".ecra-report" :disabled="busy||importPending" @change="importFile($event)"></label><template v-if="scan"><h3>合并人工确认增量</h3><label>选择 .ecra-review-delta<input type="file" accept=".ecra-review-delta" :disabled="busy||importPending" @change="importFile($event,true)"></label><p>重复导入去重；并行决定保留双方事件，进入显式冲突。</p></template></section><section class="panel"><h2>导出当前归档</h2><p>{{ scan || '尚未选择归档' }}</p><template v-if="scan"><label>完整包压缩<select aria-label="完整包压缩" v-model="archiveCompression" :disabled="busy"><option value="compact">省空间（压缩较慢）</option><option value="deflate">快速（文件较大）</option></select></label><p class="muted">两种方式均包含相同的完整证据和人工记录；人工确认增量不受此选项影响。</p></template><div v-if="scan" class="actions"><button :disabled="busy" @click="exportFile('full')">导出标准完整包</button><button :disabled="busy" @click="exportFile('delta')">导出人工确认增量</button></div></section></div><div v-show="sharingTab==='multicore'"><MulticoreCenter ref="multicoreRef" :scans="scans" :busy="busy" @tasks="openTasks"/></div><div v-show="sharingTab==='migration'"><MigrationCenter @completed="readPage(async()=>{storage=await api('/storage');scans=(await api('/scans')).items})" @open="openScan" /><LegacyArchive v-if="summary?.legacy_warning" :key="scan" :scan="scan" :degraded="summary.legacy_degraded" @evidence="go('coverage')" /></div><div v-show="sharingTab==='storage'"><section class="panel"><h3>真实数据占用</h3><p class="muted">采样时间 {{storage?.sampled_at || '尚未读取'}}</p><button :disabled="busy" @click="run(async()=>{storage=await api('/storage')})">更新空间占用</button><StorageUsage :storage="storage"/></section><CleanupCenter /></div></template>
         <template v-else-if="route==='tasks'"><TaskCenter :focus-task="requestedTask" :last-task="taskFocus" :launch-disabled="busy" @focus="rememberTask" @open="openScan" @results-changed="resultChanged" /></template>
         <template v-else-if="route==='opencode'"><ReviewCenter v-if="scan&&summary" :key="scan" :scan="scan" :project-id="summary.binding.project_id" :profile-id="summary.binding.profile_id" :can-review="summary.can_review" @tasks="openTasks"/><section v-else class="panel"><h1>OpenCode 复核</h1><p>{{scan?'等待读取当前批次。':'先打开已保存的真实扫描或结果包。案例库与工程背景可以提前编辑。'}}</p><ReviewMaterials/></section></template>
         <template v-else><h1>设置与验收状态</h1><p v-if="bootstrap?.preference_warning" role="alert" class="banner warning">{{bootstrap.preference_warning}}</p><DataRootSettings :busy="busy"/><section class="panel"><h2>明确的能力边界</h2><p v-for="item in bootstrap?.limits">{{ item }}</p><p>大型整轮 Diff/恢复、32GB 真机、干净离线电脑和人工 UAT 仍待验；其他 G2 工程按获准范围待验，不宣称完整发布。</p></section></template>
         <div v-show="route==='sharing'" class="sharing-progress">
-          <ImportProgress :busy="busy" @completed="imported" @open="openScan" @continue="continueReview" />
-          <ExportProgress />
+          <ImportProgress v-if="admin" :busy="busy" @completed="imported" @open="openScan" @continue="continueReview" />
+          <ExportProgress v-if="admin" />
         </div>
       </main>
     </div>

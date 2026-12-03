@@ -1,0 +1,15 @@
+
+> ecra-studio@0.1.0 build
+> vue-tsc --noEmit && vite build
+
+vite v6.4.5 building for production...
+transforming...
+✓ 127 modules transformed.
+rendering chunks...
+computing gzip size...
+../ecra/studio/web/index.html                   0.44 kB │ gzip:   0.34 kB
+../ecra/studio/web/assets/App-BEw5BI15.css     20.08 kB │ gzip:   4.15 kB
+../ecra/studio/web/assets/index-rvsxMJt9.css   22.49 kB │ gzip:   5.16 kB
+../ecra/studio/web/assets/index--wz6y3sn.js    87.41 kB │ gzip:  35.83 kB
+../ecra/studio/web/assets/App-D6qumM_a.js     320.12 kB │ gzip: 105.55 kB
+✓ built in 2.69s

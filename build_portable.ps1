@@ -254,7 +254,7 @@ try {
     }
     $lock = @{ versions=@{git=$gitVersion.Substring(12);python=$sources.PythonVersion;cmake=$sources.CMakeVersion;ninja=$sources.NinjaVersion;
             mingw=$sources.MinGWVersion;make=$sources.MakeVersion;arm=$sources.ArmGccVersion};
-        version_patterns=$patterns; dependencies=@{libclang=$sources.LibClangVersion;PyYAML=$sources.PyYamlVersion};
+        version_patterns=$patterns; dependencies=@{libclang=$sources.LibClangVersion;PyYAML=$sources.PyYamlVersion;XlsxWriter="3.2.9"};
         sources=@{git='tools/git';python='runtime';cmake='tools/cmake';ninja='tools/ninja';mingw='tools/mingw';
             make='tools/mingw/bin/mingw32-make.exe';arm='tools/arm-gcc';vc_runtime='runtime'};
         git_entry_sha256=$gitOrigin.entry_sha256; actual_versions=$actualVersions;
@@ -294,7 +294,7 @@ try {
     }
     Copy-ReleaseResources (Join-Path $PSScriptRoot 'docs/assets') (Join-Path $bundle 'docs/assets')
     [IO.File]::WriteAllText((Join-Path $bundle 'STUDIO-GUIDE.md'),
-        "# ECRA Studio 操作说明`r`n`r`n双击 ECRA.cmd 打开本地工作台。首次使用见[启动、扫描、确认与交接教程](docs/studio-v81-user-tutorial.md)，日常处理见[查看与人工确认](docs/studio-v91-results-guide.md)。数据位置和能力边界见[用户操作说明](docs/rearchitecture/portable-and-user-guide.md)。`r`n`r`n本包仍为开发验收候选，完整重构发布门禁未全部通过。技术证据见[需求追踪](docs/rearchitecture/01-requirements-traceability.md)与[验收记录](docs/rearchitecture/performance-and-acceptance.md)。`r`n", [Text.Encoding]::UTF8)
+        "# ECRA Studio 操作说明`r`n`r`n双击 ECRA.cmd 打开工作台。[团队共享与可选 Excel](docs/studio-team-excel.md)包含邀请、确认冲突、跨页导出和迁移步骤。首次使用见[启动、扫描、确认与交接教程](docs/studio-v81-user-tutorial.md)，日常处理见[查看与人工确认](docs/studio-v91-results-guide.md)。数据位置和能力边界见[用户操作说明](docs/rearchitecture/portable-and-user-guide.md)。`r`n`r`n本包仍为开发验收候选，完整重构发布门禁未全部通过。技术证据见[需求追踪](docs/rearchitecture/01-requirements-traceability.md)与[验收记录](docs/rearchitecture/performance-and-acceptance.md)。`r`n", [Text.Encoding]::UTF8)
     $null = Invoke-Checked 'Prepare movable documentation links and examples' $python @('-B',
         (Join-Path $PSScriptRoot 'scripts/prepare_portable_docs.py'),$bundle)
     $commit = 'unknown (source archive or Git unavailable)'

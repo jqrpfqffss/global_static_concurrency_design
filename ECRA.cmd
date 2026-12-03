@@ -15,6 +15,9 @@ if "%~1"=="" goto studio
 if "%~1"=="--data-root" goto studio
 if "%~1"=="--no-browser" goto studio
 if "%~1"=="--port" goto studio
+if "%~1"=="--mode" goto studio
+if "%~1"=="--team-name" goto studio
+if "%~1"=="--new-team" goto studio
 if "%~1"=="--session-file" goto studio
 if defined ECRA_PY (
   "%ECRA_PY%" -B "%~dp0run_ecra.py" %*

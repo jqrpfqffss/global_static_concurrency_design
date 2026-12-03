@@ -1,0 +1,15 @@
+{
+  "passed": true,
+  "objects": 16,
+  "sheets": [
+    "导出说明与汇总",
+    "变量总览"
+  ],
+  "sha256": "8cc36cd511814b231dc03aee9c3fb7054bbcc4ecc0548fe92989f585e86f174d",
+  "python": "3.10.9",
+  "xlsxwriter": "3.2.9",
+  "team_title_updated": true,
+  "empty_selection_status": 400,
+  "corrected_request_status": 202,
+  "workspace_removed": true
+}

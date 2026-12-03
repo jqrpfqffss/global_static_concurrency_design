@@ -115,6 +115,12 @@
       "notice_files": 1
     },
     {
+      "package": "XlsxWriter",
+      "version": "3.2.9",
+      "file": "XlsxWriter-3.2.9.json",
+      "notice_files": 1
+    },
+    {
       "package": "vue",
       "version": "3.5.44",
       "license": "MIT",

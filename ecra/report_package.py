@@ -76,8 +76,8 @@ def validate_schema(path, sql, version=0, *, check_integrity=True):
 
 
 def _review_events(path, binding, *, _connection=None):
-    from .human_reviews import SCHEMA as REVIEW_SCHEMA, HUMAN_SCHEMA, LEGACY_AI_SCHEMA, PRE_INHERIT_SCHEMA
-    for known in (REVIEW_SCHEMA,PRE_INHERIT_SCHEMA,HUMAN_SCHEMA+LEGACY_AI_SCHEMA,HUMAN_SCHEMA):
+    from .human_reviews import SCHEMA as REVIEW_SCHEMA, HUMAN_SCHEMA, LEGACY_AI_SCHEMA, PRE_INHERIT_SCHEMA, PRE_OPERATION_SCHEMA
+    for known in (REVIEW_SCHEMA,PRE_OPERATION_SCHEMA,PRE_INHERIT_SCHEMA,HUMAN_SCHEMA+LEGACY_AI_SCHEMA,HUMAN_SCHEMA):
         try:
             validate_schema(path,known)
             break

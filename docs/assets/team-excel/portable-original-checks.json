@@ -1,0 +1,183 @@
+{
+  "result": "PASS",
+  "versions": {
+    "python": "3.10.9",
+    "PyYAML": "6.0.3",
+    "libclang": "18.1.1",
+    "libclang_loaded": true,
+    "XlsxWriter": "3.2.9"
+  },
+  "opencode": "NOT_TESTED: external installation/provider required; missing-command task failure and resumable queue passed",
+  "commands": [
+    {
+      "label": "Python",
+      "exit_code": 0,
+      "seconds": 0.11
+    },
+    {
+      "label": "mingw32-make",
+      "exit_code": 0,
+      "seconds": 0.09
+    },
+    {
+      "label": "git",
+      "exit_code": 0,
+      "seconds": 0.19
+    },
+    {
+      "label": "gcc",
+      "exit_code": 0,
+      "seconds": 0.11
+    },
+    {
+      "label": "ninja",
+      "exit_code": 0,
+      "seconds": 0.08
+    },
+    {
+      "label": "g++",
+      "exit_code": 0,
+      "seconds": 0.09
+    },
+    {
+      "label": "cmake",
+      "exit_code": 0,
+      "seconds": 0.17
+    },
+    {
+      "label": "arm-none-eabi-gcc",
+      "exit_code": 0,
+      "seconds": 0.09
+    },
+    {
+      "label": "Python dependencies and AST",
+      "exit_code": 0,
+      "seconds": 0.47
+    },
+    {
+      "label": "Windows wheel command idna",
+      "exit_code": 0,
+      "seconds": 0.22
+    },
+    {
+      "label": "Windows wheel command uvicorn",
+      "exit_code": 0,
+      "seconds": 0.45
+    },
+    {
+      "label": "Windows wheel command fastapi",
+      "exit_code": 1,
+      "seconds": 0.97
+    },
+    {
+      "label": "builtin teaching asset integrity",
+      "exit_code": 0,
+      "seconds": 0.23
+    },
+    {
+      "label": "MinGW Makefiles configure",
+      "exit_code": 0,
+      "seconds": 4.78
+    },
+    {
+      "label": "MinGW Makefiles build",
+      "exit_code": 0,
+      "seconds": 2.09
+    },
+    {
+      "label": "MinGW Makefiles execute",
+      "exit_code": 0,
+      "seconds": 0.11
+    },
+    {
+      "label": "Ninja configure",
+      "exit_code": 0,
+      "seconds": 3.03
+    },
+    {
+      "label": "Ninja build",
+      "exit_code": 0,
+      "seconds": 0.86
+    },
+    {
+      "label": "Ninja execute",
+      "exit_code": 0,
+      "seconds": 0.19
+    },
+    {
+      "label": "resolve bundle workspace",
+      "exit_code": 0,
+      "seconds": 0.61
+    },
+    {
+      "label": "ecra.cmd help",
+      "exit_code": 0,
+      "seconds": 0.62
+    },
+    {
+      "label": "ecra.cmd doctor configure only",
+      "exit_code": 0,
+      "seconds": 6.56
+    },
+    {
+      "label": "ecra.cmd run no review real ARM build and scan",
+      "exit_code": 2,
+      "seconds": 38.75
+    },
+    {
+      "label": "resolve and validate native SQLite authority",
+      "exit_code": 0,
+      "seconds": 0.45
+    },
+    {
+      "label": "ecra.cmd review missing OpenCode task failure",
+      "exit_code": 3,
+      "seconds": 4.48
+    },
+    {
+      "label": "ecra.cmd review-failed no dispatched failures",
+      "exit_code": 2,
+      "seconds": 10.72
+    },
+    {
+      "label": "ecra.cmd review-resume missing OpenCode task failure",
+      "exit_code": 3,
+      "seconds": 5.42
+    },
+    {
+      "label": "verify pending queue after task failure",
+      "exit_code": 0,
+      "seconds": 0.31
+    },
+    {
+      "label": "ecra.cmd report",
+      "exit_code": 2,
+      "seconds": 10.67
+    },
+    {
+      "label": "ecra.cmd status",
+      "exit_code": 0,
+      "seconds": 3.95
+    },
+    {
+      "label": "ecra.cmd build false",
+      "exit_code": 2,
+      "seconds": 33.33
+    },
+    {
+      "label": "resolve configure-only build",
+      "exit_code": 0,
+      "seconds": 0.66
+    },
+    {
+      "label": "relocated default workspace real scan",
+      "exit_code": 2,
+      "seconds": 28.19
+    },
+    {
+      "label": "real full and repeated Git diff",
+      "exit_code": 0,
+      "seconds": 164.7
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {personalLocal,personalSession} from "./personalStorage"
 import { computed, onMounted, ref, watch } from 'vue'
 import { api, label } from './api'
 import { startExport } from './exportJobs'
@@ -6,7 +7,7 @@ import './history.css'
 import HistoryComparison from './HistoryComparison.vue'
 import WorkspaceDialog from './WorkspaceDialog.vue'
 const selectedRow=ref<any>(null)
-const props=defineProps<{dataRoot:string,busy:boolean}>()
+const props=defineProps<{dataRoot:string,busy:boolean,canManage?:boolean}>()
 const emit=defineEmits<{open:[id:string],continue:[id:string],symbol:[scan:string,symbol:string]}>()
 const defaults=()=>({project:'',profile:'',core:'',git:'',scan_mode:'',state:'',date_from:'',date_to:''})
 const filters=ref(defaults()),offset=ref(0),page=ref<any>(null),working=ref(false),error=ref(''),notice=ref('')
@@ -15,7 +16,7 @@ const baseline=ref(''),comparison=ref<{base:string,current:string}|null>(null)
 const disabled=computed(()=>working.value||props.busy)
 const key='ecra-history:'+props.dataRoot
 let needsInitial=true
-function remember(){try{sessionStorage.setItem(key,JSON.stringify({filters:filters.value,offset:offset.value,baseline:baseline.value,comparison:comparison.value}))}catch{notice.value='浏览器不允许保存检索位置；当前检索仍可使用。'}}
+function remember(){try{personalSession.setItem(key,JSON.stringify({filters:filters.value,offset:offset.value,baseline:baseline.value,comparison:comparison.value}))}catch{notice.value='浏览器不允许保存检索位置；当前检索仍可使用。'}}
 function setBaseline(id:string){if(disabled.value)return;baseline.value=id;comparison.value=null;remember()}
 function compare(id:string){if(disabled.value||!baseline.value||baseline.value===id)return;comparison.value={base:baseline.value,current:id};remember()}
 function closeComparison(){comparison.value=null;remember()}
@@ -43,7 +44,7 @@ function git(item:any){const identity=item.identity,pin=identity.diff;return pin
 watch(()=>props.busy,value=>{if(!value&&needsInitial)load()})
 onMounted(async()=>{
  try{
-  const saved=JSON.parse(sessionStorage.getItem(key)||'null')
+  const saved=JSON.parse(personalSession.getItem(key)||'null')
   if(saved){for(const name of Object.keys(defaults()) as (keyof ReturnType<typeof defaults>)[])if(typeof saved.filters?.[name]==='string')filters.value[name]=saved.filters[name];if(Number.isSafeInteger(saved.offset)&&saved.offset>=0)offset.value=saved.offset;if(typeof saved.baseline==='string')baseline.value=saved.baseline;if(typeof saved.comparison?.base==='string'&&typeof saved.comparison?.current==='string')comparison.value=saved.comparison}
  }catch{notice.value='已忽略无法读取的浏览器检索位置；归档数据仍保留。'}
  await load()
@@ -80,7 +81,7 @@ onMounted(async()=>{
     <p v-if="!page.total">没有匹配归档。可清空筛选；尚未扫描时请接入工程，或从数据与共享导入结果包。</p>
    </section>
   </template>
-  <WorkspaceDialog v-if="selectedRow" :error="error" title="归档身份与操作" @close="selectedRow=null"><p v-if="notice" class="banner" role="status">{{notice}} <a v-if="notice.includes('后台导出')" href="#/sharing">前往数据与共享</a></p><h2>{{selectedRow.identity.project_name||selectedRow.project_id}}</h2><p class="identity">批次 {{selectedRow.scan_id}}</p><p>配置 {{selectedRow.profile_id||'未记录'}} · 目标 {{selectedRow.identity.configured_target||'未记录'}} · 变体 {{selectedRow.identity.build_variant||'未记录'}} · 核心声明 {{selectedRow.identity.project_core||'未记录'}}</p><p>{{mode(selectedRow.scan_mode)}} · {{selectedRow.mode==='LOCAL_SNAPSHOT'?'本机扫描快照':'归档证据模式'}} · {{label(selectedRow.state)}}</p><p class="history-git">{{git(selectedRow)}}</p><p>{{selectedRow.date_source||'扫描时间'}}：{{selectedRow.recorded_at_utc||'未记录可用UTC日期'}}</p><p v-if="selectedRow.error" class="banner error">读取失败：{{selectedRow.error}}</p><p v-if="selectedRow.can_open&&!selectedRow.can_confirm" class="banner warning">缺证据旧原件模式；可查看原件，不生成可信人工确认。</p><div class="actions"><button :disabled="disabled||!selectedRow.can_confirm" @click="setBaseline(selectedRow.scan_id);selectedRow=null">设为对比基准</button><button :disabled="disabled||!selectedRow.can_confirm||!baseline||baseline===selectedRow.scan_id" @click="compare(selectedRow.scan_id);selectedRow=null">与基准对比</button><button :disabled="disabled||!selectedRow.can_confirm" @click="emit('continue',selectedRow.scan_id)">继续人工确认</button><button :disabled="disabled||!selectedRow.can_open" @click="exportRow(selectedRow.scan_id,'full')">导出标准完整包</button><button :disabled="disabled||!selectedRow.can_confirm" @click="exportRow(selectedRow.scan_id,'delta')">导出人工确认增量</button></div></WorkspaceDialog>
+  <WorkspaceDialog v-if="selectedRow" :error="error" title="归档身份与操作" @close="selectedRow=null"><p v-if="notice" class="banner" role="status">{{notice}} <a v-if="notice.includes('后台导出')" href="#/sharing">前往数据与共享</a></p><h2>{{selectedRow.identity.project_name||selectedRow.project_id}}</h2><p class="identity">批次 {{selectedRow.scan_id}}</p><p>配置 {{selectedRow.profile_id||'未记录'}} · 目标 {{selectedRow.identity.configured_target||'未记录'}} · 变体 {{selectedRow.identity.build_variant||'未记录'}} · 核心声明 {{selectedRow.identity.project_core||'未记录'}}</p><p>{{mode(selectedRow.scan_mode)}} · {{selectedRow.mode==='LOCAL_SNAPSHOT'?'本机扫描快照':'归档证据模式'}} · {{label(selectedRow.state)}}</p><p class="history-git">{{git(selectedRow)}}</p><p>{{selectedRow.date_source||'扫描时间'}}：{{selectedRow.recorded_at_utc||'未记录可用UTC日期'}}</p><p v-if="selectedRow.error" class="banner error">读取失败：{{selectedRow.error}}</p><p v-if="selectedRow.can_open&&!selectedRow.can_confirm" class="banner warning">缺证据旧原件模式；可查看原件，不生成可信人工确认。</p><div class="actions"><button :disabled="disabled||!selectedRow.can_confirm" @click="setBaseline(selectedRow.scan_id);selectedRow=null">设为对比基准</button><button :disabled="disabled||!selectedRow.can_confirm||!baseline||baseline===selectedRow.scan_id" @click="compare(selectedRow.scan_id);selectedRow=null">与基准对比</button><button :disabled="disabled||!selectedRow.can_confirm" @click="emit('continue',selectedRow.scan_id)">继续人工确认</button><button v-if="canManage" :disabled="disabled||!selectedRow.can_open" @click="exportRow(selectedRow.scan_id,'full')">导出标准完整包</button><button v-if="canManage" :disabled="disabled||!selectedRow.can_confirm" @click="exportRow(selectedRow.scan_id,'delta')">导出人工确认增量</button></div></WorkspaceDialog>
   <p class="muted">历史对象对比按归档canonical身份和完整事实/报告指纹保守关联；不替代重新扫描和源码核对。导出包可能包含敏感源码与备注，请按团队规则分享。</p>
   </template>
  </section>
