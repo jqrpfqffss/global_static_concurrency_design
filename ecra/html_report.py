@@ -1182,17 +1182,23 @@ def _write_html(out, facts, report, reviews):
                            and member.get('field_path', '').startswith((parent_path+'.',parent_path+'['))]
                 allowed = {member['symbol_id'] for member in related}
                 recorded = v.get('member_symbol_ids')
+                if recorded is not None and report.get('git_diff'):
+                    recorded = [identity for identity in recorded if identity in variables]
                 if recorded is not None:
                     if (not isinstance(recorded,list) or any(not isinstance(identity,str) for identity in recorded)
                             or len(set(recorded))!=len(recorded) or any(identity not in allowed for identity in recorded)):
                         raise ValueError('嵌套容器成员身份与归档根/字段路径不一致：'+sid)
                     related = [variables[identity] for identity in recorded]
                 members = sorted(related,key=lambda member:member.get('field_path',''))
-            counts = v.get('member_status_counts', {})
+            counts = v.get('member_status_counts', {}) if not report.get('git_diff') else {}
             if not counts and v.get('resource_kind') == 'STRUCT_MEMBER_CONTAINER':
                 states = Counter(member.get('static_classification','UNKNOWN') for member in members)
                 counts = dict(safe_proven=states['SAFE_PROVEN'],suspect=states['SUSPECT'],unknown=states['UNKNOWN'])
-            detail_body += '<h3>成员级结论</h3><p>成员：' + str(v.get('member_count', len(members))) + '；未发现并发风险：' + str(counts.get('safe_proven', counts.get('safe', 0))) + '；疑似并发风险：' + str(counts.get('suspect', 0)) + '；无法判断：' + str(counts.get('unknown', 0)) + '。</p>'
+            if report.get('git_diff'):
+                states = Counter(member.get('static_classification') for member in members)
+                counts = dict(safe_proven=states['SAFE_PROVEN'], suspect=states['SUSPECT'], unknown=states['UNKNOWN'])
+            member_count = len(members) if report.get('git_diff') else v.get('member_count', len(members))
+            detail_body += '<h3>成员级结论</h3><p>' + ('当前范围成员：' if report.get('git_diff') else '成员：') + str(member_count) + '；未发现并发风险：' + str(counts.get('safe_proven', counts.get('safe', 0))) + '；疑似并发风险：' + str(counts.get('suspect', 0)) + '；无法判断：' + str(counts.get('unknown', 0)) + '。</p>'
             member_rows = []
             for member in members:
                 member_rows.append(row(['<a href="#' + anchor('var-', member['symbol_id']) + '">' + esc(member['qualified_name']) + '</a>',
@@ -1250,6 +1256,18 @@ def _write_html(out, facts, report, reviews):
             search_text=' '.join(dict.fromkeys([v.get('qualified_name', ''), v.get('name', ''), v.get('type', ''), *files,
                                   *(function_name(a.get('function_id')) for a in v.get('accesses', [])),
                                   *(str(a.get('source_text', '')) for a in v.get('accesses', []))]))))
+
+    for item in report.get('git_diff', {}).get('baseline_only_variables', []):
+        if not item.get('selected', item.get('impact', {}).get('selected', False)):
+            continue
+        impact = item['impact']
+        old = impact['base']
+        event = impact['object_change']['event']
+        removed = '已删除（基准证据）' if event == 'DELETED' else '已从当前活动构建删除；源码删除或条件编译变化待区分' if event == 'ABSENT_IN_BUILD' else '仅基准侧观察到；存在性请核对证据'
+        inventory_rows.append(row([esc(item['name']) + '<span class="location">基准：' + esc(old.get('file')) + ':' + esc(old.get('line')) + '</span>',
+            removed,
+            raw(impact, '基准证据与直接差异原因') + '<p>不创建当前源码 OpenCode 任务；保留基准人工复核。</p>'],
+            anchor('baseline-var-', item['symbol_id']), 'inventory', file=old.get('file')))
 
     risks, gaps = [], []
     for f in sorted(report['findings'], key=lambda f: (RISK_PRIORITY.index(decision(f, records[f['finding_id']],
@@ -1407,7 +1425,7 @@ def _write_html(out, facts, report, reviews):
     coverage += raw(report.get('limitations', []), '分析限制') + raw(report.get('baseline', {}), '与上轮的变化')
     if report.get('git_diff', {}).get('fallback_reasons') or report.get('git_diff', {}).get('impact_schema'):
         diff = report['git_diff']
-        coverage += '<h3>差异关联尚未排除的潜在影响</h3><p>待核实变量 ' + str(len(diff.get('conservative_symbol_ids', []))) + ' 个；新扫描将其与明确影响对象一同纳入差异清单。区域性未识别缺口另行保留，不计作已识别变量。</p>'
+        coverage += '<h3>差异关联尚未排除的潜在影响</h3><p>保守待核实记录 ' + str(len(diff.get('conservative_symbol_ids', []))) + ' 条；保留在覆盖证据中，不计入默认直接差异复核范围。这不表示已证明安全。</p>'
         coverage += raw(dict(reasons=diff.get('fallback_reasons', []), symbol_ids=diff.get('conservative_symbol_ids', []),
             impact_counts=diff.get('impact_counts'), regional_gaps=diff.get('regional_gaps', [])), '查看三类归账与区域性缺口')
     coverage += '<h2>任务、中断与硬件上下文</h2>' + table(['上下文', '入口、优先级、注册与发现依据'],
@@ -1421,14 +1439,20 @@ def _write_html(out, facts, report, reviews):
         summary = '<section class="overview"><h2>扫描模式：分支差异</h2><p>当前版本：' + esc(pinned['current_ref']) + '（' + esc(pinned['head_sha'][:12]) + '）；比较基准：' + esc(pinned['base_ref']) + '（' + esc(pinned['base_sha'][:12]) + '）；比较方式：两个版本直接比较</p>'
         storage_count = risk_summary(facts, report, records)['total_variables']
         summary += metrics([('变更文件', len(pinned['files'])), ('变更函数', len(diff['modified_function_ids'])), ('受影响分析对象', storage_count), ('疑似并发风险', classes['SUSPECT']), ('无法判断', classes['UNKNOWN']), ('静态已判安全', classes['SAFE_PROVEN']), ('共享访问，无需复核', classes['SHARED_NO_REVIEW'])])
-        summary += '<p>当前差异清单共 ' + str(len(diff['selected_symbol_ids'])) + ' 行（含结构体/数组容器汇总）；上述静态分类按实际分析对象统计，容器不重复计入风险分母。</p>'
+        from .diff_selection import selection_notice
+        summary += '<p>' + esc(selection_notice(diff)) + '</p>'
+        if 'selected_static_counts' in diff:
+            summary += '<p>直接差异行级静态统计（含基准侧与容器，分母 ' + str(diff['selected_row_count']) + ' 条）：' + esc(
+                '；'.join(str(key) + ' ' + str(value) for key, value in diff['selected_static_counts'].items())) + '。上方变量风险卡片独立按当前实际对象计数。</p>'
         summary += '<p>影响分析状态：' + ('仍有待核实对象或覆盖缺口' if diff.get('impact_coverage') != 'COMPLETE' else '已识别对象的影响判定完整') + '。覆盖栏目使用完整构建范围。</p>'
-        summary += '<p>差异清单展示明确影响与待核实对象；可排除对象及证明保留在后台。容器仅汇总，区域性缺口单列；人工确认沿用原规则。</p>'
+        summary += ('<p>默认仅展示直接证据对象与必要容器。全量影响分类及证明保留在后台；人工确认沿用原规则。</p>'
+                    if diff.get('selection_scope') else '<p>此 legacy 归档保留旧选择口径；重新差异扫描后才使用直接差异范围。</p>')
         publication = diff.get('publication', {}).get('state')
         verification = diff.get('full_verification', {}).get('state')
         summary += '<p>' + esc({'COMPLETE':'完整覆盖结果已发布','VALID_PARTIAL':'有效局部结果已发布'}.get(publication,'发布完整性未记录')) + '；' + esc(
             {'PASSED':'独立全量对照通过（当前侧）','INCOMPLETE':'独立全量对照未完成（局部缺口）','NOT_RUN':'独立全量对照未执行'}.get(verification,'独立对照状态未记录')) + '。</p>'
-        if not diff['selected_symbol_ids'] and not diff.get('baseline_only_variables') and not diff['deleted_variables']:
+        if not diff['selected_symbol_ids'] and (diff.get('selection_scope') or
+                not diff.get('baseline_only_variables') and not diff['deleted_variables']):
             summary += '<p>本次比较未识别到需要核对的差异变量。</p>'
         if diff['deleted_variables']:
             summary += '<details><summary>已删除存储对象（不计入当前风险统计）</summary>' + raw(diff['deleted_variables'], '删除证据') + '</details>'

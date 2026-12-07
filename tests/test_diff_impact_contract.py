@@ -55,7 +55,7 @@ class ImpactContractTests(unittest.TestCase):
         self.assertEqual(result['impacts']['c:@b']['exclusion_proof']['proof'], 'COMPLETE_DEPENDENCY_SEPARATION')
         self.assertEqual(len(facts['variables']), 2)
         report['git_diff'] = result
-        self.assertEqual([v['name'] for v in presentation_view(facts, report)[0]['variables']], ['a'])
+        self.assertEqual([v['name'] for v in presentation_view(facts, report)[0]['variables']], ['a', 'b'])
 
     def test_T06_consumed_return_selects_only_its_real_data_and_control_sinks(self):
         source = ('int input,out,guarded,other,discarded;int Get(void){return input;}'
@@ -222,9 +222,11 @@ class ImpactContractTests(unittest.TestCase):
         rows = list(result['impacts'].values()) + [row['impact'] for row in result['baseline_only_variables']]
         self.assertEqual(len(rows), len(base['variables'].keys() | head['variables'].keys()))
         self.assertEqual(sum(result['impact_counts'].values()), result['identified_object_count'])
-        sets = [set(result[key]) for key in ('definite_symbol_ids', 'conservative_symbol_ids', 'excluded_symbol_ids')]
+        sets = [{row['object_id'] for row in result['object_accounting'] if row['impact_class']==category}
+                for category in ('DEFINITE', 'UNCERTAIN', 'EXCLUDED')]
         self.assertFalse(sets[0] & sets[1] or sets[0] & sets[2] or sets[1] & sets[2])
-        self.assertEqual(set.union(*sets), {v['symbol_id'] for v in head['variables'].values()})
+        self.assertEqual(set.union(*sets), set(base['variables']) | set(head['variables']))
+        self.assertFalse(set(result['selected_symbol_ids']) & set(result['conservative_symbol_ids']))
         self.assertTrue(all(row['reasons'] for row in rows))
 
     def test_T20_T21_T38_failed_region_has_local_limits_and_no_invented_objects(self):

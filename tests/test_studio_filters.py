@@ -47,6 +47,14 @@ class StudioFilterTests(unittest.TestCase):
                 selected_symbol_ids=['a', 'b'], definite_symbol_ids=['a'], conservative_symbol_ids=['b'],
                 excluded_symbol_ids=['c'], regional_gaps=[dict(side='base', kind='EXTRACTION_REGION',
                     source_file='failed.c', parse_status='FAILED', unidentified_objects_possible=True)])
+            from ecra.diff_selection import SELECTION_SCOPE
+            diff.update(summary_schema=12, selection_scope=SELECTION_SCOPE,
+                selected_symbol_ids=['a'], direct_symbol_ids=['a'], direct_container_ids=[],
+                comparison_objects=[rows[0]], conservative_objects=[rows[1]],
+                selected_row_count=1, selected_object_count=1, selected_container_count=0,
+                selected_impact_counts=dict(DEFINITE=1,UNCERTAIN=0,EXCLUDED=0),selected_static_counts=dict(UNKNOWN=1))
+            for row in rows:row['impact_path']=['impacts',row['symbol_id']]
+            diff['impacts']={row['symbol_id']:dict(impact_class=row['impact_class']) for row in rows}
             facts = dict(variables=[dict(symbol_id=sid, name=sid, static_classification='UNKNOWN') for sid in 'abc'])
             publish_scan(out/'scan.db', facts, dict(findings=[], git_diff=diff), scan_id='diff', project_id='p')
             ReviewStore(out/'reviews.db', EvidenceProvider(out/'scan.db').metadata())
@@ -62,7 +70,7 @@ class StudioFilterTests(unittest.TestCase):
                 self.assertEqual([row['impact_class'] for row in first['items'] + last['items']],
                                  ['DEFINITE', 'UNCERTAIN', 'EXCLUDED'])
                 self.assertEqual(query.diff_changes('regional_gaps')['items'][0]['source_file'], 'failed.c')
-                for selection, expected in [('selected', 'ab'), ('direct', 'a'), ('conservative', 'b'), ('excluded', 'c')]:
+                for selection, expected in [('selected', 'a'), ('direct', 'a'), ('conservative', 'b'), ('excluded', 'c')]:
                     self.assertEqual({row['symbol_id'] for row in query.symbols(diff=selection)['items']}, set(expected))
 
     def test_server_sorting_has_stable_pages_counts_and_independent_review_order(self):
@@ -106,7 +114,7 @@ class StudioFilterTests(unittest.TestCase):
             append_runtime(out,report,[dict(finding_id='fx',state='TECH_FAILED'),dict(finding_id='fy',state='DONE')])
             query=QueryService(out)
             all_filters=dict(file='a.c',function='main',context='main',coverage='PARTIAL',classification='UNKNOWN',
-                human_decision='CONFIRMED_RISK',handling_status='FIXING',ai_state='TECH_FAILED',diff='direct')
+                human_decision='CONFIRMED_RISK',handling_status='FIXING',ai_state='TECH_FAILED',diff='selected')
             self.assertEqual([row['symbol_id'] for row in query.symbols(**all_filters)['items']],['x'])
             for key,value in [('file','b.c'),('function','worker'),('context','unresolved'),('ai_state','DONE'),('diff','conservative'),('handling_status','CLOSED')]:
                 changed=dict(all_filters,**{key:value});self.assertEqual(query.symbols(**changed)['total'],0,key)

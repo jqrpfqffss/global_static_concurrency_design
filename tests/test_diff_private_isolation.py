@@ -41,7 +41,7 @@ class PrivateIsolationTests(unittest.TestCase):
                 variables = [v for v in facts['variables'] if v['name'] == 'private']
                 self.assertTrue(variables)
                 self.assertTrue(all(v['symbol_id'] in diff['conservative_symbol_ids'] for v in variables))
-                self.assertTrue(all(v['symbol_id'] in diff['selected_symbol_ids'] for v in variables))
+                self.assertTrue(all(v['symbol_id'] not in diff['selected_symbol_ids'] for v in variables))
                 self.assertTrue(all(diff['impacts'][v['symbol_id']]['impact_class'] == 'UNCERTAIN' for v in variables))
 
     def test_build_semantics_change_prevents_exemption(self):
@@ -51,7 +51,8 @@ class PrivateIsolationTests(unittest.TestCase):
         self.assertFalse(diff['fallback_exemptions'])
         self.assertTrue(all(v['symbol_id'] in set(diff['selected_symbol_ids']) | set(diff['conservative_symbol_ids']) for v in facts['variables']))
         private = next(v for v in facts['variables'] if v['name'] == 'private')
-        self.assertIn(private['symbol_id'], diff['selected_symbol_ids'])
+        self.assertNotIn(private['symbol_id'], diff['selected_symbol_ids'])
+        self.assertIn(private['symbol_id'], diff['conservative_symbol_ids'])
         self.assertEqual(diff['impacts'][private['symbol_id']]['impact_class'], 'UNCERTAIN')
 
     def test_changed_private_accessor_keeps_dependency_selection(self):

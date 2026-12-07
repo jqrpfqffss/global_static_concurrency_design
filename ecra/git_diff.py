@@ -13,7 +13,7 @@ import subprocess
 
 from .common import digest, read_json, write_json
 
-SUMMARY_SCHEMA = 11
+SUMMARY_SCHEMA = 12
 
 DEFAULTS = dict(enabled=False, base_ref='origin/master', current_ref='HEAD',
                 include_uncommitted=False, cache_enabled=True, verify_against_full=False)
@@ -665,6 +665,15 @@ def summarize(facts, report, renames=None):
                     for a in accesses))
         variables[cid(sid)] = dict(symbol_id=sid, name=v.get('qualified_name', v.get('name')),
             _dependency_accesses=accesses,
+            # Members inherit root token/initializer metadata during extraction.
+            # Compare their own layout, not the inherited aggregate declaration.
+            direct_declaration=digest(normalize({k: v.get(k) for k in (
+                ('type', 'kind', 'storage_class', 'owner_function_id', 'field_path', 'array_index',
+                 'array_size', 'size_bytes', 'offset_bits', 'alignment_bytes', 'is_const', 'is_volatile', 'is_atomic')
+                if v.get('field_path') or v.get('array_index') else
+                (('own_declaration_digest',) if v.get('own_declaration_digest') else
+                 ('semantic_digest', 'consumed_macros_digest', 'initializer')) + ('type', 'kind', 'storage_class',
+                 'owner_function_id', 'array_size', 'size_bytes', 'member_definitions'))}, renames)),
             object_evidence=object_evidence(v, cid), risk_evidence=risk_evidence(v, context_rows, cid),
             private_storage_isolation=private_isolation,
             file=cid(v.get('definition_file')), original_file=v.get('definition_file'), line=v.get('definition_line'), dimensions=dimensions,
@@ -672,6 +681,8 @@ def summarize(facts, report, renames=None):
             reads=sorted({cid(a['function_id']) for a in accesses if a.get('access_kind') in ('READ', 'RMW')}),
             writes=sorted({cid(a['function_id']) for a in accesses if a.get('access_kind') in ('WRITE', 'RMW')}),
             root=cid(v.get('root_symbol_id') or v.get('array_root_symbol_id') or sid),
+            container_roots=sorted({cid(value) for value in (v.get('root_symbol_id'), v.get('array_root_symbol_id'))
+                                    if value and value != sid}),
             array_index=v.get('array_index'),
             field_path=v.get('field_path'), is_union=v.get('is_union'),
             offset_bits=v.get('offset_bits'), size_bytes=v.get('size_bytes'), overlap_groups=v.get('overlap_groups', []),
@@ -768,6 +779,10 @@ def risk_comparison(old, new):
 def compare(base, head, pinned):
     from .diff_risk import COMPARISON_SCHEMA, ObjectComparison, risk_transition, change_counts
     bv, hv = base['variables'], head['variables']
+    for side, summary in (('base', base), ('head', head)):
+        if any('direct_declaration' not in row or 'direct_accesses' not in row
+               for row in summary['variables'].values()):
+            raise ValueError(side + ' 差异摘要数据不完整，缺少直接证据字段；请重新差异扫描。')
     objects = ObjectComparison(base, head, pinned)
     reasons = defaultdict(set)
     modified = {f for f in base['functions'].keys() | head['functions'].keys()
@@ -820,14 +835,15 @@ def compare(base, head, pinned):
         or Path(f['new_path']).name in ('CMakeLists.txt', 'CMakePresets.json', 'CMakeUserPresets.json', 'compile_commands.json', 'Makefile')
         for f in effective_files)
     accounting = classify_impacts(base, head, reasons, modified,
-                                  build_changed=build_uncertain)
+                                  build_changed=build_uncertain, pinned=pinned)
     if build_changed:
         for sid, category in accounting['categories'].items():
             if category != 'EXCLUDED':
                 reasons[sid].add('BUILD_SEMANTICS_CHANGED')
     fallback_exemptions = accounting['fallback_exemptions']
-    conservative = {hv[sid]['symbol_id'] for sid, category in accounting['categories'].items()
-                    if category == 'UNCERTAIN' and sid in hv}
+    direct = set(accounting['direct_symbol_ids'])
+    archive_id = lambda sid: (hv.get(sid) or bv[sid])['symbol_id']
+    conservative = {archive_id(sid) for sid in accounting['conservative_symbol_ids']}
     incomplete_impact = bool(accounting['counts']['UNCERTAIN'] or accounting['regional_gaps'])
     from functools import lru_cache
     impacts, deleted, baseline_only = {}, [], []
@@ -850,7 +866,9 @@ def compare(base, head, pinned):
         transition = risk_transition(old, new, object_change,
                                      base.get('comparison_scope', {}), head.get('comparison_scope', {}))
         category = accounting['categories'][sid]
-        impact = dict(selected=category != 'EXCLUDED', impact_class=category, impact_label=LABELS[category],
+        impact = dict(selected=sid in direct, direct=sid in direct,
+            direct_evidence=accounting['direct_evidence'].get(sid, []),
+            impact_class=category, impact_label=LABELS[category],
             impact_evidence=accounting['evidence'].get(sid, []),
             exclusion_proof=accounting['exclusion_proofs'].get(sid),
             impact_coverage_evidence=accounting['coverage'][sid], reasons=sorted(why), reason_labels=[REASONS[r] for r in sorted(why)],
@@ -874,7 +892,9 @@ def compare(base, head, pinned):
         if new:
             impacts[new['symbol_id']] = impact
         else:
-            record = dict(symbol_id=old['symbol_id'], name=old['name'], impact_class=category,
+            record = dict(symbol_id=old['symbol_id'], name=old['name'], selected=sid in direct, impact_class=category,
+                          review_eligibility='BASELINE_HUMAN_ONLY',
+                          review_note='保留基准证据和人工复核；不创建要求当前源码的 OpenCode 任务。',
                           impact_label=LABELS[category], impact=impact)
             baseline_only.append(record)
             if object_change['event'] == 'DELETED':
@@ -883,14 +903,12 @@ def compare(base, head, pinned):
     object_accounting = [dict(object_id=sid, symbol_id=(hv.get(sid) or bv[sid])['symbol_id'],
         name=(hv.get(sid) or bv[sid])['name'], evidence_side='current' if sid in hv else 'baseline',
         impact_class=category, impact_label=LABELS[category],
-        container=bool((hv.get(sid) or bv[sid]).get('container')), reasons=sorted(reasons[sid]))
+        selected=sid in direct, container=bool((hv.get(sid) or bv[sid]).get('container')), reasons=sorted(reasons[sid]))
         for sid, category in sorted(accounting['categories'].items())]
-    comparison_objects = []
+    comparison_objects, conservative_objects = [], []
     baseline_indexes = {item['symbol_id']: i for i, item in enumerate(baseline_only)}
     for row in object_accounting:
         side, symbol = row['evidence_side'], row['symbol_id']
-        if row['impact_class'] == 'EXCLUDED':
-            continue
         if side == 'current':
             impact = impacts[symbol]
             path = ['impacts', symbol]
@@ -899,11 +917,25 @@ def compare(base, head, pinned):
             impact = baseline_only[index]['impact']
             path = ['baseline_only_variables', index, 'impact']
         transition = impact['risk_transition']
-        comparison_objects.append(dict(row, object_event=impact['object_change']['event'],
+        row.update(object_event=impact['object_change']['event'],
             base_classification=transition['base_classification'], head_classification=transition['head_classification'],
             risk_case=transition['matrix_case'], risk_code=transition['code'], risk_label=transition['label'],
-            impact_path=path))
-    return dict(pin=pinned, selected_symbol_ids=sorted(sid for sid, row in impacts.items() if row['selected']),
+            impact_path=path)
+        if row['selected']:
+            comparison_objects.append(dict(row))
+        elif symbol in conservative:
+            conservative_objects.append(dict(row))
+    selected_counts = Counter(row['impact_class'] for row in comparison_objects if not row['container'])
+    from .diff_selection import SELECTION_SCOPE
+    return dict(pin=pinned, summary_schema=SUMMARY_SCHEMA, selection_scope=SELECTION_SCOPE,
+        selected_symbol_ids=sorted(archive_id(sid) for sid in direct),
+        direct_symbol_ids=sorted(archive_id(sid) for sid in direct),
+        direct_container_ids=sorted(archive_id(sid) for sid in accounting['direct_container_ids']),
+        selected_row_count=len(comparison_objects), selected_object_count=sum(selected_counts.values()),
+        selected_container_count=len(accounting['direct_container_ids']),
+        selected_impact_counts={key: selected_counts[key] for key in LABELS},
+        selected_static_counts=dict(sorted(Counter((row['head_classification'] if row['evidence_side']=='current'
+            else row['base_classification']) or 'UNASSESSED' for row in comparison_objects).items())),
         definite_symbol_ids=sorted(sid for sid, row in impacts.items() if row['impact_class'] == 'DEFINITE'),
         excluded_symbol_ids=sorted(sid for sid, row in impacts.items() if row['impact_class'] == 'EXCLUDED'),
         impacts=impacts, deleted_variables=deleted,
@@ -913,6 +945,7 @@ def compare(base, head, pinned):
         regional_gaps=accounting['regional_gaps'],
         object_accounting=object_accounting,
         comparison_objects=comparison_objects,
+        conservative_objects=conservative_objects,
         comparison_analysis_status=dict(base=base.get('analysis_status'), head=head.get('analysis_status')),
         comparison_schema=COMPARISON_SCHEMA, baseline_only_variables=baseline_only,
         change_counts=change_counts(chain((row for row in impacts.values() if row['selected']),
@@ -920,9 +953,9 @@ def compare(base, head, pinned):
         modified_function_ids=sorted(modified), fallback_level='L1' if fallback else 'L0', fallback_reasons=fallback,
         fallback_exemptions=fallback_exemptions,
         conservative_symbol_ids=sorted(conservative),
-        selection_basis='THREE_WAY_DEPENDENCY_ACCOUNTING',
+        selection_basis='DIRECT_EVIDENCE_WITH_ANCESTOR_CONTAINERS',
         impact_coverage='CONSERVATIVE' if incomplete_impact else 'COMPLETE',
-        note='差异清单包含明确影响和待核实对象；可排除对象及其证明保留在后台。三类数量仅覆盖已识别存储对象，容器不重复计数，区域性缺口单独记录。影响分类不改变静态风险和原人工规则。')
+        note='默认差异清单仅含直接证据对象及必要容器；其他影响、保守待核实与排除证明保留在全量覆盖账本。直接选择不改变原影响分类、静态风险和人工规则。')
 
 
 def representative_paths(variable, changed_edges, evidence_graph=None):
@@ -976,9 +1009,11 @@ def selected_findings(report):
     selection = report.get('git_diff')
     if not selection:
         return list(report.get('findings', []))
+    from .diff_selection import selection_status
+    modern = selection_status(selection) == 'DIRECT'
     ids = set(selection['selected_symbol_ids'])
-    # Independent global gaps must not disappear from review/coverage.
-    return [f for f in report.get('findings', []) if not f.get('symbol_id') or f['symbol_id'] in ids]
+    return [f for f in report.get('findings', [])
+            if f.get('symbol_id') in ids or not modern and not f.get('symbol_id')]
 
 
 def presentation_view(facts, report):
@@ -988,7 +1023,8 @@ def presentation_view(facts, report):
     view, result = dict(facts), dict(report)
     view['variables'] = [v for v in facts['variables'] if v['symbol_id'] in ids]
     result['findings'] = selected_findings(report)
-    result['presentation_notice'] = '当前差异范围：展示明确影响与待核实变量；可排除对象及证明保留在后台。区域性缺口不计入变量数量，后台保留完整分析。'
+    from .diff_selection import selection_notice
+    result['presentation_notice'] = selection_notice(report['git_diff'])
     return view, result
 
 

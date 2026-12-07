@@ -86,22 +86,26 @@ class SemanticDiffTests(unittest.TestCase):
     def test_T04_deep_downstream(self):
         src = 'int g,h; void C(void){g++;h++;} void B(void){C();} void Task(void){B();} void ISR(void){g++;}'
         diff, facts, _ = self.delta({'a.c': src}, {'a.c': src.replace('Task(void){B();}', 'Task(void){B();B();}')})
-        self.assertTrue({'g', 'h'} <= self.names(diff, facts))
+        self.assertEqual(self.names(diff, facts), set())
+        self.assertTrue(all(diff['impacts'][sid]['impact_class'] != 'EXCLUDED' for sid in ('c:@g','c:@h')))
 
     def test_T05_T11_T12_return_control_upstream(self):
         src = 'int mode,g; int Get(void){return mode;} void Task(void){if(Get())g=1;} void ISR(void){g++;}'
         diff, facts, _ = self.delta({'a.c': src}, {'a.c': src.replace('return mode;', 'return !mode;')})
-        self.assertIn('g', self.names(diff, facts))
+        self.assertEqual(self.names(diff, facts), {'mode'})
+        self.assertNotEqual(diff['impacts']['c:@g']['impact_class'], 'EXCLUDED')
 
     def test_T06_function_pointer_target(self):
         src = 'int g,h; void A(void){g++;} void B(void){h++;} void Task(void){void(*p)(void)=A;p();} void ISR(void){g++;h++;}'
         diff, facts, _ = self.delta({'a.c': src}, {'a.c': src.replace('=A;', '=B;')})
-        self.assertTrue({'g', 'h'} <= self.names(diff, facts))
+        self.assertFalse({'g', 'h'} & self.names(diff, facts))
+        self.assertTrue(all(diff['impacts'][sid]['impact_class'] != 'EXCLUDED' for sid in ('c:@g','c:@h')))
 
     def test_T07_callback_registration(self):
         src = 'int g,h;void reg(void(*p)(void));void A(void){g++;}void B(void){h++;}void Task(void){reg(A);}void ISR(void){g++;h++;}'
         diff, facts, _ = self.delta({'a.c': src}, {'a.c': src.replace('reg(A)', 'reg(B)')})
-        self.assertTrue({'g', 'h'} <= self.names(diff, facts))
+        self.assertFalse({'g', 'h'} & self.names(diff, facts))
+        self.assertTrue(all(diff['impacts'][sid]['impact_class'] != 'EXCLUDED' for sid in ('c:@g','c:@h')))
 
     def test_T09_remove_protection(self):
         src = 'void __disable_irq(void);void __enable_irq(void);int g;void Task(void){__disable_irq();g++;__enable_irq();}void ISR(void){g++;}'
@@ -133,7 +137,8 @@ int main(void){ writer(); __disable_irq(); guarded++; __enable_irq(); return 0; 
             self.assertEqual(variables['guarded']['static_classification'], 'SAFE_PROVEN')
             self.assertEqual(any(c['caller_function_id'].endswith('@TIM4_IRQHandler')
                                  and c.get('callee_name') == 'writer' for c in facts['calls']), from_irq)
-        self.assertEqual(diff['selected_symbol_ids'], [variables['shared']['symbol_id']])
+        self.assertEqual(diff['selected_symbol_ids'], [variables['guarded']['symbol_id']])
+        self.assertNotEqual(diff['impacts'][variables['shared']['symbol_id']]['impact_class'], 'EXCLUDED')
         self.assertIn('EXECUTION_CONTEXT_CHANGED', diff['impacts'][variables['shared']['symbol_id']]['reasons'])
         self.assertEqual(diff['impacts'][variables['other']['symbol_id']]['impact_class'], 'EXCLUDED')
         self.assertEqual(compare(new, new, pin)['selected_symbol_ids'], [])
@@ -143,14 +148,15 @@ int main(void){ writer(); __disable_irq(); guarded++; __enable_irq(); return 0; 
         diff, facts, _ = self.delta({'a.c': src}, {'a.c': src.replace('(30,1,0)', '(30,0,0)')})
         # No IRQ number/priority relation to this standalone ISR was proved.
         # Keep its possible impact visible as uncertainty, not a code delta.
-        self.assertIn('g', self.names(diff, facts))
+        self.assertNotIn('g', self.names(diff, facts))
         self.assertEqual(diff['impacts']['c:@g']['impact_class'], 'UNCERTAIN')
         self.assertIn('c:@g', diff['conservative_symbol_ids'])
 
     def test_T13_shared_data_fixed_point(self):
         src = 'int raw,filtered,out;void Task(void){raw=1;}void F(void){filtered=raw;}void O(void){out=filtered;}void ISR(void){out++;}'
         diff, facts, _ = self.delta({'a.c': src}, {'a.c': src.replace('raw=1', 'raw=2')})
-        self.assertTrue({'raw', 'filtered', 'out'} <= self.names(diff, facts))
+        self.assertEqual(self.names(diff, facts), {'raw'})
+        self.assertTrue(all(diff['impacts'][sid]['impact_class'] != 'EXCLUDED' for sid in ('c:@raw','c:@filtered','c:@out')))
 
     def test_T14_pointer_parameter(self):
         src = 'int g;void Set(int*p){*p=1;}void Task(void){Set(&g);}void ISR(void){g++;}'
@@ -161,6 +167,9 @@ int main(void){ writer(); __disable_irq(); guarded++; __enable_irq(); return 0; 
         src = 'int a[8],i;void Task(void){a[i]=1;}void ISR(void){a[2]++;}'
         diff, facts, _ = self.delta({'a.c': src}, {'a.c': src.replace('a[i]=1', 'a[i]=2')})
         self.assertTrue(any(n.startswith('a') for n in self.names(diff, facts)))
+        self.assertIn('a[*]', self.names(diff, facts))
+        self.assertNotIn('a[2]', self.names(diff, facts))
+        self.assertNotEqual(diff['impacts']['c:@a::element::[2]']['impact_class'], 'EXCLUDED')
 
     def test_T16_union_overlap(self):
         src = 'union U{int x;char bytes[4];}u;void Task(void){u.x=1;}void ISR(void){u.bytes[0]++;}'
@@ -193,7 +202,7 @@ int main(void){ writer(); __disable_irq(); guarded++; __enable_irq(); return 0; 
     def test_T20_T21_build_change_preserves_uncertainty_in_diff(self):
         src = {'a.c': 'int g;void Task(void){g++;}'}
         diff, facts, _ = self.delta(src, src, [dict(new_path='CMakeLists.txt')])
-        self.assertIn('g', self.names(diff, facts))
+        self.assertNotIn('g', self.names(diff, facts))
         self.assertEqual(diff['impacts']['c:@g']['impact_class'], 'UNCERTAIN')
         self.assertIn('c:@g', diff['conservative_symbol_ids'])
         self.assertEqual(diff['fallback_level'], 'L1')
@@ -248,7 +257,8 @@ int main(void){ writer(); __disable_irq(); guarded++; __enable_irq(); return 0; 
         after = src.replace('ECAT_IRQHandler(void){Old();}', 'ECAT_IRQHandler(void){INF_SetPointFP();}')
         diff, facts, report = self.delta({'a.c': src}, {'a.c': after})
         sid = next(v['symbol_id'] for v in facts['variables'] if v.get('qualified_name') == 'g_mfcInterface.msgSp')
-        self.assertIn(sid, diff['selected_symbol_ids'])
+        self.assertNotIn(sid, diff['selected_symbol_ids'])
+        self.assertNotEqual(diff['impacts'][sid]['impact_class'], 'EXCLUDED')
         finding = next(f for f in report['findings'] if f.get('symbol_id') == sid)
         packet = build_variable_review_packet(self.root, facts, finding, facts_path='facts.json', shared_path='shared.json', report_path='report.json')
         self.assertTrue(any(f['name'] == 'TIM4_IRQHandler' for f in packet['functions']))

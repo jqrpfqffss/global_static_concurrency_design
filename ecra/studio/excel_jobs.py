@@ -69,8 +69,17 @@ class ExcelJobs:
 
     def start(self,scan,selection,operation,person,team_name):
         selection=excel.spec(selection)
+        contract=excel.QueryService(scan).selection_metadata()
+        binding=None
+        if contract:
+            binding={key:contract['values'].get(key) for key in ('summary_schema','impact_schema','selection_scope')}
+            binding['status']=contract['status']
+            if selection['scope']=='filtered' and not selection['query'].get('diff'):
+                selection['query']['diff']='selected'
         if not isinstance(operation,str) or not 16<=len(operation)<=128:raise ValueError('导出操作 ID 无效')
-        request=json.dumps(dict(scan=scan.name,spec=selection),sort_keys=True,ensure_ascii=True)
+        request_value=dict(scan=scan.name,spec=selection)
+        if binding:request_value['diff_selection']=binding
+        request=json.dumps(request_value,sort_keys=True,ensure_ascii=True)
         with self.connect() as conn:
             conn.execute('BEGIN IMMEDIATE')
             old=conn.execute('SELECT request,payload FROM jobs WHERE instance=? AND owner=? AND operation=?',(self.instance,person['id'],operation)).fetchone()
@@ -80,6 +89,7 @@ class ExcelJobs:
             item=dict(id=uuid.uuid4().hex,instance=self.instance,owner=person['id'],creator=person['name'],team=team_name,
                       scan_id=scan.name,spec=selection,started=datetime.now(timezone.utc).isoformat(),state='QUEUED',
                       stage='QUEUED',message='已排队，轮到后固定数据快照',completed=0)
+            if binding:item['diff_selection']=binding
             conn.execute('INSERT INTO jobs VALUES (?,?,?,?,?,?)',(item['id'],self.instance,person['id'],operation,request,json.dumps(item,ensure_ascii=True)))
         with self.worker_lock:
             if self.worker is None:
@@ -122,6 +132,11 @@ class ExcelJobs:
             work.mkdir(); pinned=work/'snapshot';pinned.mkdir()
             scan=no_links(self.data/'scans'/item['scan_id'])
             with DataActivity(self.data):
+                if item.get('diff_selection'):
+                    contract=excel.QueryService(scan).selection_metadata()
+                    actual={key:contract['values'].get(key) for key in ('summary_schema','impact_schema','selection_scope')}
+                    actual['status']=contract['status']
+                    if actual!=item['diff_selection']:raise ValueError('差异选择口径已改变，请重新创建导出任务。')
                 # Static databases never change after publication. A hard link
                 # pins them without duplicating multi-GB scans; fallback copies.
                 def pin(source,dest):

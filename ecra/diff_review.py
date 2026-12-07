@@ -13,8 +13,21 @@ DELETED_IDS = """SELECT CAST(n.value AS TEXT) AS symbol_id FROM main.edges d
  JOIN main.edges f ON f.parent=d.child AND f.key='symbol_id'
  JOIN main.nodes n ON n.id=f.child AND n.kind='str' WHERE d.parent=?"""
 BASELINE_IDS = DELETED_IDS + """ AND NOT EXISTS(SELECT 1 FROM main.edges c
+ JOIN main.nodes v ON v.id=c.child WHERE c.parent=d.child AND c.key='selected'
+ AND v.kind='bool' AND CAST(v.value AS TEXT)='0')
+ AND (EXISTS(SELECT 1 FROM main.edges c JOIN main.nodes v ON v.id=c.child
+ WHERE c.parent=d.child AND c.key='selected' AND CAST(v.value AS TEXT)='1')
+ OR NOT EXISTS(SELECT 1 FROM main.edges c
  JOIN main.nodes v ON v.id=c.child WHERE c.parent=d.child AND c.key='impact_class'
- AND CAST(v.value AS TEXT)='EXCLUDED')"""
+ AND CAST(v.value AS TEXT)='EXCLUDED'))"""
+COMPARISON_BASELINE_IDS = DELETED_IDS + """ AND EXISTS(SELECT 1 FROM main.edges c
+ JOIN main.nodes v ON v.id=c.child WHERE c.parent=d.child AND c.key='evidence_side'
+ AND CAST(v.value AS TEXT)='baseline')"""
+REVIEWABLE_BASELINE_IDS = DELETED_IDS + """ AND (NOT EXISTS(SELECT 1 FROM main.edges c
+ JOIN main.nodes v ON v.id=c.child WHERE c.parent=d.child AND c.key='impact_class'
+ AND CAST(v.value AS TEXT)='EXCLUDED') OR EXISTS(SELECT 1 FROM main.edges c
+ JOIN main.nodes v ON v.id=c.child WHERE c.parent=d.child AND c.key='selected'
+ AND CAST(v.value AS TEXT)='1'))"""
 
 def _stamp(path):
     stat = path.stat()
@@ -52,7 +65,7 @@ class DiffReviewEvidence:
 
     def require_reviewable_baseline(self, symbol):
         with closing(connect_readonly(self.current.path)) as conn:
-            if not conn.execute('SELECT 1 FROM ('+BASELINE_IDS+') WHERE symbol_id=? LIMIT 1',
+            if not conn.execute('SELECT 1 FROM ('+REVIEWABLE_BASELINE_IDS+') WHERE symbol_id=? LIMIT 1',
                                 (self.reviewable_node(), symbol)).fetchone():
                 raise KeyError(symbol)
 

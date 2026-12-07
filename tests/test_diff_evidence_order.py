@@ -55,7 +55,11 @@ class EvidenceOrderTests(unittest.TestCase):
                 else:
                     facts['variables'][0]['safe_evidence']=dict(initialization=dict(sequence=['reset','write']))
                     v['safe_evidence']=dict(initialization=dict(sequence=['write','reset']))
-                self.assertIn('g',self.compare(facts,report,changed)['selected_symbol_ids'])
+                result=self.compare(facts,report,changed)
+                self.assertEqual('g' in result['selected_symbol_ids'],edit=='array')
+                # Full semantic/risk evidence still detects each non-positional
+                # change even when it is not a direct declaration/access edit.
+                self.assertNotEqual(result['impacts']['g']['impact_class'],'EXCLUDED')
 
 
 if __name__=='__main__':unittest.main()

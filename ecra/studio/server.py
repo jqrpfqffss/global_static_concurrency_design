@@ -430,12 +430,13 @@ def _create_app(data_root, *, token, authority, startup, authorities=None, servi
                     counting_basis='完整清单以canonical身份计数；容器/未进入构建/非存储单列，不计入已证明安全。',
                     mode=mode,legacy_warning=legacy_warning,evidence_notice=evidence_notice,legacy_degraded=degraded,can_confirm=not degraded,
                     diff=diff,
-                    can_review=not degraded and (scan_path(scan_id)/'scan_state.json').is_file(), roots=provider.roots())
+                    can_review=not degraded and (not diff or diff['selection_status']=='DIRECT') and (scan_path(scan_id)/'scan_state.json').is_file(), roots=provider.roots())
 
     @app.get('/api/scans/{scan_id}/diff-changes')
-    def diff_changes(scan_id: str, kind: str, offset: int=0, limit: int=25, impact: str='', risk: str='', event: str=''):
+    @app.get('/api/scans/{scan_id}/diff/changes')
+    def diff_changes(scan_id: str, kind: str='objects', offset: int=0, limit: int=25, impact: str='', risk: str='', event: str='', scope: str='selected'):
         from .query import QueryService
-        return QueryService(scan_path(scan_id)).diff_changes(kind, offset=offset, limit=limit, impact=impact, risk=risk, event=event)
+        return QueryService(scan_path(scan_id)).diff_changes(kind, offset=offset, limit=limit, impact=impact, risk=risk, event=event, scope=scope)
 
     @app.get('/api/scans/{scan_id}/ai')
     def ai_records(scan_id: str, offset: int=0, limit: int=50, outcome: str='', search: str='',
@@ -548,13 +549,13 @@ def _create_app(data_root, *, token, authority, startup, authorities=None, servi
         return evidence_query(scan_id).symbol_ai(symbol_id,offset=offset,limit=limit)
 
     @app.get('/api/scans/{scan_id}/symbol')
-    def exact_symbol(scan_id: str, symbol_id: str):
+    def exact_symbol(scan_id: str, symbol_id: str, diff: str=''):
         from .query import QueryService
         if not symbol_id:raise ValueError('对象身份不能为空')
         baseline = scan_id.endswith('~base')
         query=QueryService(scan_path(scan_id.removesuffix('~base')))
         _, reviews = stores(scan_id.removesuffix('~base'))
-        page=query.symbols(reviews=reviews,symbol_id=symbol_id,limit=1,diff='baseline' if baseline else 'selected' if query.diff_summary() else '')
+        page=query.symbols(reviews=reviews,symbol_id=symbol_id,limit=1,diff=diff or ('baseline' if baseline else 'selected' if query.diff_summary() else ''))
         if not page['items']:raise ValueError('当前归档未记录该规范身份；不能据此解释为无影响')
         return dict(page['items'][0], result_revision=page['result_revision'])
 

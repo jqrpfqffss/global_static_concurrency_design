@@ -292,9 +292,10 @@ def _generate(out, facts, report, reviews, files):
           "[变量完整清单](../inventory/global_static_inventory.md) · [未知项](unknown_contexts.md) · [OpenCode 复核](opencode_global_static_review.md)", ""]
     static = cov.get('static_classification', {})
     if report.get('git_diff'):
+        from .diff_selection import selection_notice
         md[2:2] = ['- 扫描模式：分支差异。以上覆盖、变量总数、静态归账和 RR 指标采用完整构建范围；下方风险条目、最终风险分类与复核队列采用当前差异范围。',
-                   '- 当前差异清单行数（含容器）：' + str(len(report['git_diff']['selected_symbol_ids'])) + '；本轮复核项：' + str(len(review_targets(report))) + '。范围之外不代表安全。',
-                   '- 未排除的潜在影响：' + str(len(report['git_diff'].get('conservative_symbol_ids', []))) + ' 个变量；只保留在覆盖证据，不自动列为本次差异。', '']
+                   '- ' + selection_notice(report['git_diff']),
+                   '- 本轮当前源码复核任务：' + str(len(review_targets(report))) + '；基准侧对象保留基准证据及人工记录，不送入当前源码复核。', '']
     if static:
         md[2:2] = [f"- 静态归账：总数 {static.get('total', 0)} = 静态安全 {static.get('safe_proven', 0)} + 共享无需复核 {static.get('shared_no_review', 0)} + 疑似风险 {static.get('suspect', 0)} + 无法判断 {static.get('unknown', 0)}", ""]
     rates = cov.get('review_rates', {})

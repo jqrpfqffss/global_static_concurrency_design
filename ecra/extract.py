@@ -21,6 +21,26 @@ def children(c):
     return list(c.get_children())
 
 
+def own_declaration_digest(cursor, root):
+    """Hash this expanded declaration, not Clang's shared comma-prefix range.
+
+    This is selection evidence only. Keep the existing semantic_digest and all
+    classifier inputs unchanged, including their conservative uncertainty.
+    """
+    from .macro_semantics import expanded_declaration
+    declaration = expanded_declaration(cursor)
+    # __FILE__ can expand to an isolated snapshot's absolute directory. Its
+    # project-relative suffix is semantic; the private checkout path is not.
+    for prefix in {str(root), str(root).replace('\\', '/'), str(root).replace('\\', '\\\\')}:
+        declaration = declaration.replace(prefix, '<source-root>')
+    prefix, separator, initializer = declaration.partition(' = ')
+    stable_type = lambda text: re.sub(
+        r'(\((?:unnamed|anonymous)(?: (?:struct|union|enum))? at )[^\r\n]*?:\d+:\d+\)',
+        r'\1<source>)', text)
+    return digest([stable_type(prefix), separator, initializer,
+                   stable_type(cursor.type.get_canonical().spelling)])
+
+
 def declaration_section(cursor, section_macros=None):
     """Read a section attribute without version-specific pretty-print APIs.
 
@@ -324,6 +344,7 @@ class Extractor:
                                   definition_file=None, definition_line=None, initializer=" ".join(tokens(c))[:500],
                                   coverage_source=self.coverage_source)
                     record['semantic_digest'] = digest([t.spelling for t in c.get_tokens() if t.kind.name != 'COMMENT'])
+                    record['own_declaration_digest'] = own_declaration_digest(c, self.root)
                     if record['is_struct']:
                         # The inventory owns storage at the root symbol, while
                         # concurrency evidence must be attached to the concrete
@@ -352,6 +373,7 @@ class Extractor:
                                   definition_extent=dict(file=decl['file'], offset=c.extent.start.offset,
                                                          end_offset=c.extent.end.offset),
                                   semantic_digest=digest([t.spelling for t in c.get_tokens() if t.kind.name != 'COMMENT']),
+                                  own_declaration_digest=own_declaration_digest(c, self.root),
                                   size_bytes=size if size >= 0 else None,
                                   alignment_bytes=align if align >= 0 else None)
                     if 'ARRAY' in typ.kind.name:

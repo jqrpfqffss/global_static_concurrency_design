@@ -281,6 +281,27 @@ def bind_dependencies(functions, variables, cid, normalize):
 
     for sid, variable in variables.items():
         rows = variable.pop('_dependency_accesses', [])
+        # Raw parsed accesses, before dependency propagation. Keep references,
+        # not ASTs. Incomplete function proofs do not invalidate these facts.
+        direct = [access for access in rows
+                  if access.get('access_kind') in {'READ', 'WRITE', 'RMW', 'WHOLE_OBJECT_READ', 'WHOLE_OBJECT_WRITE'}
+                  and (access.get('parse_confidence') == 'exact'
+                       or (access.get('via_alias') and access.get('alias_target_count') == 1
+                           and not access.get('alias_has_unknown_target')))
+                  and not access.get('inherited_from_access_id')
+                  and not (access.get('access_scope') or '').startswith(('INHERITED_', 'OVERLAPPING_'))
+                  and not access.get('via_api')
+                  and not (access.get('via_alias') and (access.get('alias_target_count') != 1
+                                                       or access.get('alias_has_unknown_target')))]
+        # A parsed dynamic-index access belongs to its wildcard storage row;
+        # it does not prove access to every concrete overlapping element.
+        variable['direct_accesses'] = sorted((dict(
+            function=cid(access.get('function_id')), access_kind=access['access_kind'],
+            access_id=access.get('access_id'), file=cid(access.get('file')), line=access.get('line'),
+            sha256=digest(normalize({key: access.get(key) for key in (
+                'function_id', 'access_kind', 'access_path', 'storage_index', 'via_alias',
+                'alias_target_count', 'alias_has_unknown_target', 'expression', 'operator')})))
+            for access in direct), key=lambda row: (row['sha256'], row['access_id'] or ''))
         variable['impact_accesses'] = sorted((dict(sha256=digest(normalize(
             {key: value for key, value in access.items() if key != 'protection_evidence'})),
             certainty='UNCERTAIN' if uncertain_access(access, variable) else 'DEFINITE') for access in rows),

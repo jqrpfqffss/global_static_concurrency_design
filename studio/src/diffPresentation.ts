@@ -5,7 +5,7 @@ export const riskCases: Record<string,string> = {
 }
 export const objectEvents: Record<string,string> = {
   MATCHED:'同一对象', ADDED:'新增对象', DELETED:'已删除', ENTERED_BUILD:'进入当前构建',
-  ABSENT_IN_BUILD:'当前构建未观察到', OUT_OF_BUILD:'移出当前构建',
+  ABSENT_IN_BUILD:'已从活动构建删除（源码删除或条件编译变化待区分）', OUT_OF_BUILD:'移出当前构建',
   MATCH_UNCERTAIN:'对象匹配待核实', EXISTENCE_UNCERTAIN:'对象存在性待核实', STORAGE_SHAPE_CHANGED:'存储形态变化',
 }
 export function verificationLabel(state?:string) {

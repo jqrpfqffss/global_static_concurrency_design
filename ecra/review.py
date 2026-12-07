@@ -594,6 +594,9 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                 review_context_path, mode, case_library_path, resume_scope, cleanup, shared_inputs):
     if mode not in {'run', 'review', 'review-resume', 'review-failed'}:
         raise ValueError('非法复核模式: ' + mode)
+    if report.get('git_diff'):
+        from .diff_selection import require_direct
+        require_direct(report['git_diff'])
     settings = cfg['review']
     summary_config = summary_settings(settings)
     workers = settings.get('workers', 1)

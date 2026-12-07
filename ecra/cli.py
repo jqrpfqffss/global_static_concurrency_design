@@ -749,6 +749,8 @@ def run(root, config_path=None, no_review=False, doctor_only=False, review_safe_
                 report['git_diff']['full_verification'] = dict(state='NOT_RUN')
             from .diff_verification import publication
             report['git_diff']['publication'] = publication(report['git_diff'])
+            from .diff_selection import selection_notice
+            progress(selection_notice(report['git_diff']))
         snapshot_inputs.finalize_parent_inputs()
         diagnostics.fact_counts = {key: len(value) for key, value in facts.items() if isinstance(value, list)}
         samples = safe_review_samples(facts, review_safe_sample, review_shared_sample)

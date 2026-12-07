@@ -61,7 +61,9 @@ def spec(value):
 
 
 def rows(query, selection, connection=None):
-    options=selection['query'] if selection['scope']=='filtered' else {'diff':'all_sides' if selection['scope']=='all' or any(r['evidence_side']=='baseline' for r in selection['selected']) else ''}
+    options=dict(selection['query']) if selection['scope']=='filtered' else {'diff':'all_sides' if selection['scope']=='all' or any(r['evidence_side']=='baseline' for r in selection['selected']) else ''}
+    if selection['scope']=='filtered' and not options.get('diff') and query.selection_metadata():
+        options['diff']='selected'
     chosen={(r['symbol_id'],r['evidence_side']) for r in selection['selected']}
     seen=set(); offset=0
     while True:
@@ -221,6 +223,10 @@ def generate(path, destination, selection, receipt, scratch, progress):
         if not count:raise ValueError('没有匹配变量，请调整范围后重新生成')
         metadata=dict(receipt,project_id=binding['project_id'],scan_id=binding['scan_id'],count=count,result_revision=version,
                       specification=selection,note='一行一个扫描对象；对象 ID＋证据侧自动保留用于明细关联。多访问文件可重叠，变量数量去重。未记录不是无风险；原始静态、AI、人工与处理状态分别表达。')
+        contract=query.selection_metadata()
+        if contract:
+            metadata['diff_selection']={key:contract['values'].get(key) for key in ('summary_schema','impact_schema','selection_scope')}
+            metadata['diff_selection']['status']=contract['status']
         for key,value in metadata.items():
             raw=text(value)
             for start in range(0,max(1,len(raw)),30000):info.add([key,raw[start:start+30000]])

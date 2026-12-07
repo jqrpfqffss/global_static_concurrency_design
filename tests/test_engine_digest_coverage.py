@@ -14,6 +14,18 @@ from ecra.workflow import engine_digest, REVIEW_REPORT_MODULES
 
 
 class EngineDigestCoverageTests(unittest.TestCase):
+    def test_selection_upgrade_preserves_only_exact_full_scan_predecessors(self):
+        files = workflow._engine_files()
+        for index in (1,2):
+            prior = dict(files, **{name: row[index] for name,row in workflow._DIRECT_SELECTION_PREDECESSORS.items()})
+            with patch.object(workflow, '_engine_files', return_value=prior):
+                expected = engine_digest()
+            self.assertTrue(workflow.matches_static_engine(expected))
+            changed = dict(files, **{'analysis.py':'different-risk-classifier'})
+            with patch.object(workflow, '_engine_files', return_value=changed):
+                self.assertFalse(workflow.matches_static_engine(expected))
+        self.assertNotEqual(expected, engine_digest(), 'new TU caches still require the additive declaration evidence')
+
     def test_review_publication_upgrade_accepts_only_matching_static_bytes(self):
         # These are the shipped identities immediately preceding storage cleanup.
         from ecra.common import digest

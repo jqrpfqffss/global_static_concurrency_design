@@ -6,8 +6,98 @@ from .diff_dependencies import SCHEMA
 from .diff_risk import coverage_assessment
 
 
-IMPACT_SCHEMA = 1
+IMPACT_SCHEMA = 2
 LABELS = dict(DEFINITE='明确影响', UNCERTAIN='待核实', EXCLUDED='可排除')
+DIRECT_REASONS = frozenset({'OWN_DECLARATION_CHANGED', 'OWN_ACCESS_CHANGED',
+                            'OBJECT_ADDED_OR_REMOVED', 'OBSERVED_DECLARATION_CHANGED',
+                            'CHANGED_FUNCTION_ACCESS', 'MEMBER_CONTAINER'})
+
+
+def direct_selection(base, head, modified, pinned=None):
+    """Selection evidence is independent of causal/risk classification.
+
+    Keys are canonical comparison IDs; translate to archived symbol IDs once
+    when publishing. Never consume propagated reasons as direct seeds.
+    """
+    bv, hv = base['variables'], head['variables']
+    from .diff_risk import ObjectComparison
+    objects = ObjectComparison(base, head, pinned or {})
+    def extraction_gap(summary, file):
+        scope = summary.get('comparison_scope', {})
+        return (any(unit.get('parse_status') != 'PARSED' and
+                    (unit.get('source_file') == file or file in unit.get('includes', []))
+                    for unit in scope.get('units', []))
+                or any(gap.get('kind') in {'PARSE_FAILED','PARTIAL_PARSE_REGION'} and gap.get('file') == file
+                       for gap in summary.get('impact_unknowns', [])))
+
+    def function_changed(fid):
+        old, new = base['functions'].get(fid), head['functions'].get(fid)
+        if old and new:
+            return old.get('digest') != new.get('digest')
+        return not extraction_gap(head if old else base, (old or new).get('file'))
+
+    modified = {fid for fid in modified if function_changed(fid)}
+    evidence = defaultdict(list)
+    for sid in sorted(bv.keys() | hv.keys()):
+        old, new = bv.get(sid), hv.get(sid)
+        changes = []
+        if old is None or new is None:
+            # Missing observations alone are not proof of deletion/addition.
+            event = objects.describe(old, new)['event']
+            if event in {'ADDED', 'DELETED'}:
+                changes.append('OBJECT_ADDED_OR_REMOVED')
+            elif ((old or new).get('direct_declaration')
+                  and not extraction_gap(head if old else base, (old or new).get('file'))):
+                # One-sided declaration evidence is reviewable even when its
+                # identity/existence cannot be proved. Preserve that uncertainty
+                # in object_change; never label it a confirmed deletion here.
+                changes.append('OBSERVED_DECLARATION_CHANGED')
+        else:
+            if old.get('direct_declaration') != new.get('direct_declaration'):
+                changes.append('OWN_DECLARATION_CHANGED')
+            if sorted(r['sha256'] for r in old.get('direct_accesses', [])) != sorted(
+                    r['sha256'] for r in new.get('direct_accesses', [])):
+                changes.append('OWN_ACCESS_CHANGED')
+        for side, variable in (('base', old), ('head', new)):
+            if variable is None:
+                continue
+            for reason in changes:
+                evidence[sid].append(dict(reason=reason, side=side, symbol_id=variable['symbol_id'],
+                    file=variable.get('file'), line=variable.get('line'),
+                    evidence_field='direct_accesses' if reason == 'OWN_ACCESS_CHANGED' else 'direct_declaration'))
+            for access in variable.get('direct_accesses', []):
+                if access['function'] in modified:
+                    evidence[sid].append(dict(reason='CHANGED_FUNCTION_ACCESS', side=side, **access))
+
+    # Only walk ancestors. A selected aggregate never selects its descendants.
+    # field_path is an identity component beneath a stable root, not a name.
+    for side, variables in (('base', bv), ('head', hv)):
+        containers = defaultdict(list)
+        for sid, variable in variables.items():
+            if variable.get('container'):
+                containers[variable['root']].append((sid, variable.get('field_path') or variable.get('array_index') or ''))
+        pending, seen = deque(sorted(evidence)), set()
+        while pending:
+            child = pending.popleft()
+            if child in seen:
+                continue
+            seen.add(child)
+            if child not in variables:
+                continue
+            variable = variables[child]
+            path = variable.get('field_path') or variable.get('array_index') or ''
+            roots = set(variable.get('container_roots', [])) | {variable['root']}
+            candidates = {pair for root in roots for pair in containers[root]}
+            candidates.update((root, '') for root in roots if root in variables and variables[root].get('container'))
+            for parent, prefix in sorted(candidates):
+                if parent != child and (not prefix or path.startswith(prefix + '.') or path.startswith(prefix + '[')):
+                    witness = dict(reason='MEMBER_CONTAINER', side=side, member_id=child)
+                    if witness not in evidence[parent]:
+                        evidence[parent].append(witness)
+                    pending.append(parent)
+    direct = sorted(evidence)
+    containers = [sid for sid in direct if (hv.get(sid) or bv[sid]).get('container')]
+    return direct, containers, dict(evidence)
 
 
 class _Effect:
@@ -145,9 +235,10 @@ def regional_gaps(base, head):
     return rows
 
 
-def classify_impacts(base, head, reasons, modified, *, build_changed):
+def classify_impacts(base, head, reasons, modified, *, build_changed, pinned=None):
     """Build typed edges; a possible edge never upgrades itself to definite."""
     bv, hv = base['variables'], head['variables']
+    direct, direct_containers, direct_evidence = direct_selection(base, head, modified, pinned)
     all_ids = bv.keys() | hv.keys()
     graph, function_vars = _ImpactGraph(), defaultdict(set)
     definite, uncertain = set(), set()
@@ -428,6 +519,9 @@ def classify_impacts(base, head, reasons, modified, *, build_changed):
                 exclusion[sid] = dict(proof='ALL_MEMBERS_EXCLUDED', member_ids=sorted(members))
     counts = Counter(categories[sid] for sid in all_ids if not storage_shapes[sid].get('container'))
     return dict(schema=IMPACT_SCHEMA, categories=categories, evidence=evidence,
+        direct_symbol_ids=direct, direct_container_ids=direct_containers, direct_evidence=direct_evidence,
+        conservative_symbol_ids=sorted(sid for sid, category in categories.items()
+                                       if category == 'UNCERTAIN' and sid not in direct_evidence),
         exclusion_proofs=exclusion, coverage=assessments, fallback_exemptions=exemptions,
         counts={key: counts[key] for key in LABELS}, identified_object_count=sum(counts.values()),
         container_count=sum(bool(storage_shapes[sid].get('container')) for sid in all_ids),

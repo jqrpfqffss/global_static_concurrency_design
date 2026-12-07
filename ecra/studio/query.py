@@ -3,7 +3,7 @@ from contextlib import closing, nullcontext
 from pathlib import Path
 
 from ..scan_store import EvidenceProvider, connect_readonly
-from ..diff_review import BASELINE_IDS, DELETED_REVIEW_PREFIX, DiffReviewEvidence
+from ..diff_review import BASELINE_IDS, COMPARISON_BASELINE_IDS, DELETED_REVIEW_PREFIX, DiffReviewEvidence
 from .current_results import revision
 
 DIFF_CHANGE_LISTS = {
@@ -47,6 +47,23 @@ class QueryService:
         # A surviving object's base proof is readable. Human submissions remain
         # limited to selected baseline-only objects and use the original rules.
         self.evidence = self.diff_review.require_baseline(require_deleted=False) if baseline else self.diff_review.current
+        self._selection_metadata = None
+
+    def selection_metadata(self):
+        if self._selection_metadata is None:
+            from ..diff_selection import selection_status
+            try:
+                node = self.diff_review.current.resolve('report', ['git_diff'])
+            except KeyError:
+                return None
+            fields = {row['key']: row for row in self.diff_review.current.node(node, limit=200)['items']}
+            values = {key: row.get('value') for key, row in fields.items()}
+            for key in ('selected_impact_counts', 'selected_static_counts'):
+                if fields.get(key, {}).get('kind') == 'object':
+                    values[key] = {row['key']: row.get('value') for row in
+                        self.diff_review.current.node(fields[key]['id'], limit=32)['items']}
+            self._selection_metadata = dict(status=selection_status(values, fields), fields=fields, values=values)
+        return self._selection_metadata
 
     def _attach_human(self, conn):
         from ..review_inheritance import inherited_state
@@ -141,10 +158,12 @@ class QueryService:
                     row['human'] = reviews.current(key, fingerprint, _connection=conn)
         try:
             subjects = list({row['symbol_id'] for row in rows})
-            page = self.diff_objects(symbols=subjects, limit=200)
+            contract = self.selection_metadata()
+            details_scope = ('conservative' if diff=='conservative' else 'selected' if diff in {'selected','direct','changes','baseline','deleted'} else 'all') if contract and contract['status']=='DIRECT' else 'selected'
+            page = self.diff_objects(symbols=subjects, limit=200, scope=details_scope)
             objects = list(page['items'])
             while page['next_offset'] is not None:
-                page = self.diff_objects(symbols=subjects, limit=200, offset=page['next_offset'])
+                page = self.diff_objects(symbols=subjects, limit=200, offset=page['next_offset'], scope=details_scope)
                 objects.extend(page['items'])
             details = {(row['symbol_id'], row['evidence_side']): row for row in objects}
             for row in rows:
@@ -158,6 +177,11 @@ class QueryService:
         from .current_results import projection
         if diff not in {'', 'selected', 'direct', 'conservative', 'changes', 'deleted', 'baseline', 'excluded', 'all_sides'}:
             raise ValueError('Git 差异筛选范围无效')
+        contract = self.selection_metadata() if diff else None
+        if diff == 'direct' and (not contract or contract['status'] != 'DIRECT'):
+            from ..diff_selection import LEGACY_NOTE
+            raise ValueError(LEGACY_NOTE)
+        modern = bool(contract and contract['status'] == 'DIRECT')
         def rows(cte, side, filters):
             where = (' WHERE '+' AND '.join(filters)).replace('__ECRA_SIDE__', "'"+side+"'") if filters else ''
             return f"SELECT * FROM ({cte} SELECT s.*, '{side}' AS evidence_side FROM current_results s{where})"
@@ -172,33 +196,34 @@ class QueryService:
                     root = self.evidence.resolve('report',['git_diff',key])
                     filters.append("s.symbol_id IN (SELECT CAST(n.value AS TEXT) FROM edges e JOIN nodes n ON n.id=e.child WHERE e.parent=?)")
                     current_args.append(root)
-                    if diff=='direct':
-                        conservative = self.evidence.resolve('report',['git_diff','conservative_symbol_ids'])
-                        filters.append("s.symbol_id NOT IN (SELECT CAST(n.value AS TEXT) FROM edges e JOIN nodes n ON n.id=e.child WHERE e.parent=?)")
-                        current_args.append(conservative)
                 except KeyError as exc:
                     raise ValueError('此扫描没有 Git 差异选择证据') from exc
             sources.append(rows(projection(HUMAN_HEADS), 'current', filters))
             values.extend(current_args)
-        if diff in {'changes', 'deleted', 'baseline', 'all_sides'}:
+        if diff in {'changes', 'deleted', 'baseline', 'all_sides'} or modern and diff in {'selected', 'direct', 'conservative'}:
+            scoped = modern and diff in {'selected', 'direct', 'changes', 'conservative', 'all_sides'}
+            baseline_ids = COMPARISON_BASELINE_IDS if scoped else BASELINE_IDS
             try:
-                baseline_node = (self.diff_review.deleted_node() if diff=='deleted'
-                                 else self.diff_review.reviewable_node())
+                baseline_node = (self.evidence.resolve('report', ['git_diff',
+                    'object_accounting' if diff=='all_sides' else 'conservative_objects' if diff == 'conservative' else 'comparison_objects']) if scoped else
+                    self.diff_review.deleted_node() if diff=='deleted' else self.diff_review.reviewable_node())
             except KeyError:
                 baseline_node = None  # Legacy archives can have no baseline-only inventory.
             has_baseline_rows = False
             if baseline_node is not None:
                 if conn.execute('SELECT kind FROM nodes WHERE id=?', (baseline_node,)).fetchone()[0] != 'list':
                     raise ValueError('Git 基准侧对象清单格式无效')
-                has_baseline_rows = bool(conn.execute('SELECT EXISTS(SELECT 1 FROM ('+BASELINE_IDS+'))',
+                has_baseline_rows = bool(conn.execute('SELECT EXISTS(SELECT 1 FROM ('+baseline_ids+'))',
                                                      (baseline_node,)).fetchone()[0])
             # Verifying a multi-GB baseline is necessary only when consuming
             # its selected objects. A current-only list must stay cheap.
             baseline = self.diff_review.baseline(require_deleted=diff=='deleted') if has_baseline_rows else None
+            if scoped and has_baseline_rows and baseline is None:
+                raise ValueError('直接差异归档缺少所需基准数据库；不能省略基准行或回退全量，请重新差异扫描。')
             if baseline is not None:
                 if not any(row[1]=='baseline' for row in conn.execute('PRAGMA database_list')):
                     conn.execute('ATTACH DATABASE ? AS baseline', (baseline.path.as_uri()+'?mode=ro',))
-                sources.append(rows(projection(BASELINE_HEADS, include_ai=False), 'baseline', terms))
+                sources.append(rows(projection(BASELINE_HEADS.replace(BASELINE_IDS, baseline_ids), include_ai=False), 'baseline', terms))
                 values.extend([baseline_node, *args])
         if not sources:
             sources.append(rows(projection(HUMAN_HEADS), 'current', ['0']))
@@ -210,6 +235,17 @@ class QueryService:
         except KeyError:return None
         fields={row['key']:row for row in self.evidence.node(node,limit=200)['items']}
         result=dict(node=node)
+        contract = self.selection_metadata()
+        from ..diff_selection import LEGACY_NOTE
+        result['selection_status'] = contract['status']
+        result['selection_scope'] = contract['values'].get('selection_scope') if contract['status']=='DIRECT' else 'LEGACY'
+        if contract['status'] == 'LEGACY':
+            result['selection_note'] = LEGACY_NOTE
+        else:
+            for key in ('selected_row_count', 'selected_object_count', 'selected_container_count', 'summary_schema'):
+                result[key] = fields[key]['value']
+            for key in ('selected_impact_counts', 'selected_static_counts'):
+                result[key] = contract['values'][key]
         for key in ('publication', 'full_verification'):
             if fields.get(key, {}).get('kind') == 'object':
                 result[key] = {row['key']: row.get('value') for row in
@@ -264,12 +300,24 @@ class QueryService:
             result['fallback_reasons'] = [row['value'] for row in self.evidence.node(fields['fallback_reasons']['id'], limit=20)['items']
                                           if row.get('value')]
         for key in ('selected_symbol_ids','conservative_symbol_ids','definite_symbol_ids','excluded_symbol_ids'):
-            result[key+'_count']=fields[key]['total'] if key in fields else 0
+            result[key+'_count']=fields[key]['total'] if key in fields else None
         return result
 
-    def diff_changes(self, kind, *, offset=0, limit=25, impact='', risk='', event=''):
+    def diff_changes(self, kind, *, offset=0, limit=25, impact='', risk='', event='', scope='selected'):
+        if scope not in {'selected', 'direct', 'conservative', 'all'}:
+            raise ValueError('Git 差异 scope 仅支持 selected / direct / conservative / all')
+        if scope == 'direct':
+            contract = self.selection_metadata()
+            if not contract or contract['status'] != 'DIRECT':
+                from ..diff_selection import LEGACY_NOTE
+                raise ValueError(LEGACY_NOTE)
         if kind == 'objects':
-            return self.diff_objects(offset=offset, limit=limit, impact=impact, risk=risk, event=event)
+            return self.diff_objects(offset=offset, limit=limit, impact=impact, risk=risk, event=event, scope=scope)
+        if kind in {'deleted', 'baseline_only'}:
+            contract = self.selection_metadata()
+            if contract and contract['status'] == 'DIRECT':
+                return self.diff_objects(offset=offset, limit=limit, impact=impact, risk=risk,
+                    event='DELETED' if kind == 'deleted' else event, scope=scope, side='baseline')
         if kind not in DIFF_CHANGE_LISTS:
             raise ValueError('Git 差异明细仅支持变更文件、删除/基准对象、完整影响归账和区域性缺口')
         path, keys = DIFF_CHANGE_LISTS[kind]
@@ -282,14 +330,21 @@ class QueryService:
             items.append(dict(values, node=item['id'], ordinal=item['ordinal']))
         return dict(items=items, total=page['total'], offset=offset, next_offset=page['next_offset'])
 
-    def diff_objects(self, *, offset=0, limit=25, impact='', risk='', event='', symbols=None):
+    def diff_objects(self, *, offset=0, limit=25, impact='', risk='', event='', symbols=None, scope='selected', side=''):
         """Page compact selected rows; full proofs stay in their owning evidence nodes."""
         self.evidence._bounds(offset, limit)
-        node = self.evidence.resolve('report', ['git_diff', 'comparison_objects'])
+        if scope not in {'selected', 'direct', 'conservative', 'all'}:
+            raise ValueError('Git 差异 scope 仅支持 selected / direct / conservative / all')
+        contract = self.selection_metadata()
+        if scope == 'direct' and (not contract or contract['status'] != 'DIRECT'):
+            from ..diff_selection import LEGACY_NOTE
+            raise ValueError(LEGACY_NOTE)
+        collection = {'conservative': 'conservative_objects', 'all': 'object_accounting'}.get(scope, 'comparison_objects')
+        node = self.evidence.resolve('report', ['git_diff', collection])
         fields = ('symbol_id', 'name', 'evidence_side', 'impact_class', 'impact_label', 'object_event',
                   'base_classification', 'head_classification', 'risk_case', 'risk_code', 'risk_label', 'container')
         terms, args = ['r.parent=?'], [node]
-        for key, value in [('impact_class', impact), ('risk_case' if risk.startswith('R0') else 'risk_code', risk), ('object_event', event)]:
+        for key, value in [('impact_class', impact), ('risk_case' if risk.startswith('R0') else 'risk_code', risk), ('object_event', event), ('evidence_side', side)]:
             if value:
                 terms.append('EXISTS(SELECT 1 FROM edges e JOIN nodes v ON v.id=e.child WHERE e.parent=r.child AND e.key=? AND CAST(v.value AS TEXT)=?)')
                 args.extend([key, value])
@@ -305,7 +360,7 @@ class QueryService:
         items = []
         for record, ordinal in rows:
             values = {row['key']: row.get('value') for row in self.evidence.node(record, limit=25)['items'] if row['key'] in fields}
-            path_node = self.evidence.resolve('report', ['git_diff', 'comparison_objects', ordinal, 'impact_path'])
+            path_node = self.evidence.resolve('report', ['git_diff', collection, ordinal, 'impact_path'])
             path = [row['value'] for row in self.evidence.node(path_node, limit=8)['items']]
             values.update(node=record, ordinal=ordinal, impact_node=self.evidence.resolve('report', ['git_diff', *path]))
             items.append(values)

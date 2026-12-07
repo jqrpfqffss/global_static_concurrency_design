@@ -107,7 +107,7 @@ def status_report(out):
             if kind=='null' or (kind=='object' and length==0):result['git_diff']=None if kind=='null' else {}
             else:
                 selected=_child(conn,diff,'selected_symbol_ids')
-                result['git_diff']=dict(selected_symbol_ids=_small_value(conn,selected))
+                result['git_diff']=_diff_selection(conn, diff)
         try:risk=_child(conn,root,'risk_summary')
         except KeyError:pass
         else:
@@ -167,10 +167,22 @@ def runtime_inputs(out):
             kind,length=conn.execute('SELECT kind,length FROM nodes WHERE id=?',(diff,)).fetchone()
             if kind=='null' or (kind=='object' and length==0):report['git_diff']=None if kind=='null' else {}
             else:
-                report['git_diff']=dict(selected_symbol_ids=_small_value(conn,_child(conn,diff,'selected_symbol_ids')))
+                report['git_diff']=_diff_selection(conn, diff)
                 reasons=_field(conn,diff,'fallback_reasons',MISSING)
                 if reasons is not MISSING:report['git_diff']['fallback_reasons']=reasons
     return facts,report
+
+
+def _diff_selection(conn, node):
+    """Keep selection identity in small runtime projections; never read the graph."""
+    from .diff_selection import REQUIRED, selection_status
+    fields = dict(conn.execute('SELECT key,child FROM edges WHERE parent=?', (node,)))
+    keys = REQUIRED - {'comparison_objects', 'conservative_objects', 'object_accounting'}
+    result = {key: _small_value(conn, fields[key]) for key in sorted(keys & fields.keys())}
+    if 'summary_schema' in fields or 'selection_scope' in fields:
+        result['_selection_fields'] = sorted(fields)
+    selection_status(result, fields)
+    return result
 
 
 def clean_report_digest(database, *, work):

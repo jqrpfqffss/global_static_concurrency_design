@@ -40,7 +40,8 @@ class DiffGraphIndexTests(unittest.TestCase):
         facts['context_call_graph']['edges']['MAIN'] = [('main', 'other'), ('other', 'access')]
         head = json.loads(json.dumps(summarize(facts, report)))
         delta = compare(base, head, dict(files=[], head_sha='H', base_sha='B'))
-        self.assertEqual(delta['selected_symbol_ids'], ['g0', 'g1', 'g2'])
+        self.assertEqual(delta['selected_symbol_ids'], [])
+        self.assertEqual(len(delta['object_accounting']), 3)
         for impact in delta['impacts'].values():
             self.assertIn('CALL_GRAPH_CHANGED', impact['reasons'])
             self.assertEqual(impact['removed_paths'], [['main', 'access']])

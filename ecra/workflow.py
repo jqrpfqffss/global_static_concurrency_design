@@ -38,7 +38,7 @@ _PRE_WORKSPACE_ENGINES = frozenset({
 # These modules consume existing facts; they do not recover accesses, calls or
 # static classifications. Unknown/new modules remain included by default.
 REVIEW_REPORT_MODULES = frozenset({
-    'case_library.py', 'decisions.py', 'html_report.py', 'report.py',
+    'case_library.py', 'decisions.py', 'html_report.py', 'report.py', 'diff_selection.py',
     'review.py', 'review_context.py', 'review_contract.py', 'review_integrity.py',
     'review_presentation.py', 'review_language.py', 'review_summary.py', 'workflow.py',
     'native_consumers.py', 'review_inheritance.py', 'review_sources.py', 'native_review_packet.py', 'review_hash.py', 'review_packet.py',
@@ -139,6 +139,45 @@ def engine_digest():
     return _STORAGE_ENGINE_PREDECESSORS.get(hashed, hashed)
 
 
+# Exact additive selection-evidence release. Existing full-scan facts/reviews
+# remain usable; new extractions and diff summaries retain their NEW cache keys.
+# Future changes to any of these modules must not inherit this compatibility.
+_DIRECT_SELECTION_PREDECESSORS = {
+    'cli.py': ('9c833cc0b658c14a75718563f22261885220113a87afdaa4e15513a2f9e631d0',
+        'e40cb982b24666f9e4b56b4f7b3fcf0471e15150483f9b52562e5e8224142a74', 'd64f0c43ff3173f7d2127e62f8f3048266c115cab8df95d6b70126065111c0df'),
+    'diff_dependencies.py': ('1b235ef5042a197d3b3810013c91dce7feacfac433e099d6cd6fb05f7e1e6e2b',
+        '87974789fea0fe7e7cd5474800abf999d1964318666ff7c71d7b2bb2a6355ec6', 'b92cde33abe3b93f8e4e8f3af68cf3d473f32454f30fa3cc17619c62cd935deb'),
+    'diff_impact.py': ('56dfff1033924f9a1e8f8196f943d08acf624675acb3eedac014c32aefc8e00d',
+        'a4c0cee87e80bf54b00641daa138beaaed86a12f1fd3763e4fd014e0f4051941', '66e2dca9226f52d733a7db2f2191c8ca3f643b0bb0e144457c9a60fca92f312c'),
+    'diff_review.py': ('d870655e41a83dfa807de4580d1d817c130949688a831f101ce0365ca0763db2',
+        'cdedbe461988e51f23c43be0d80e4cf04554d37095452cff48336f94863193f0', '2c904a45f13a2cf6eb17bfbffa4e66e6309a1030baaa4f7cde4f064afb5f93d0'),
+    'git_diff.py': ('3dcb2014193f2ec2f171a9e8f65804f42523a38f7df19a5d59d3b13549f355d3',
+        '6b1d19a5bf7bc3d407082ad01d1f7512066c63dd672fc4d18d21ada3d7cbcece', 'af3d375529609c6ea91147fb86bc32f63f4b1a8469eb2899b1d1836e34d5287d'),
+    'extract.py': ('38abb70275434273d811766238c66b40656558a959f8223b94a27274891d0d37',
+        'b759056c7accda3fe9df3fdfe6988395373bfdbf56c3be7a3df3354570e643f6', '2db4645ee95b9aa8fe984a3910ca8e46e15e4e303ac979cab3389205ecf58ad6'),
+}
+
+
+def _matches_selection_predecessor(expected, files):
+    from itertools import product
+    package = Path(__file__).parent
+    for name, (after, _, _) in _DIRECT_SELECTION_PREDECESSORS.items():
+        raw = (package/name).read_bytes()
+        if (hashlib.sha256(raw.replace(b'\r\n', b'\n')).hexdigest() != after
+                or files.get(name) != hashlib.sha256(raw).hexdigest()):
+            return False
+    original = dict(files)
+    for name, (after, before) in _REVIEW_PUBLICATION_UPGRADE.items():
+        if name in original and hashlib.sha256((package/name).read_bytes().replace(b'\r\n', b'\n')).hexdigest() == after:
+            original[name] = before
+    for hashes in product(*(row[1:] for row in _DIRECT_SELECTION_PREDECESSORS.values())):
+        prior = dict(original, **dict(zip(_DIRECT_SELECTION_PREDECESSORS, hashes)))
+        hashed = digest(prior)
+        if expected == _STORAGE_ENGINE_PREDECESSORS.get(hashed, hashed):
+            return True
+    return False
+
+
 def matches_static_engine(expected, current=None):
     actual = current if current is not None else engine_digest()
     if expected == actual:
@@ -150,6 +189,8 @@ def matches_static_engine(expected, current=None):
     # 3a12408 -> maintenance diagnostics: only review defaults/validation in
     # config.py changed. Admit that exact predecessor, not arbitrary engines.
     files = _engine_files()
+    if _matches_selection_predecessor(expected, files):
+        return True
     config_upgrade = {
         '5d23965cdb19132dc10b04a08d2425b13ccc272e4ecb1977e6b1a1dfd569b3ba':
             '88d6861cbf63e0d6815e92c1e36884fe2f89d7eabc7c748f8604048146021e5d',
@@ -386,7 +427,9 @@ def save_scan(root, out, cfg, config_file, report, *, initialize_queue=True):
         input_closure_sha256=file_digest(out/'input_closure.json') if (out/'input_closure.json').is_file() else None,
         report_digest=saved_report_digest(clean_report(report), encoding='ECRA_MERKLE_V1'),
         report_digest_encoding='ECRA_MERKLE_V1', fingerprint=report['fingerprint'],
-        scan_mode='diff' if report.get('git_diff') else 'full', git_diff_pin=(report.get('git_diff') or {}).get('pin')))
+        scan_mode='diff' if report.get('git_diff') else 'full', git_diff_pin=(report.get('git_diff') or {}).get('pin'),
+        diff_selection={key: report['git_diff'].get(key) for key in ('summary_schema', 'impact_schema', 'selection_scope')}
+            if report.get('git_diff') else None))
 
 
 def verify_saved_input_closure(root, out, cfg, state, manifest, config_file):
@@ -720,7 +763,17 @@ def status(root, config_path=None):
                     **(dict(scan_database=str(out/'scan.db'), viewer_command='ecra ui') if is_canonical(out) else
                        dict(inventory_html=str(out/'index.html'), review_html=str(out/REVIEW_PAGE))))
         if report.get('git_diff'):
-            info['variables'] = report.get('risk_summary', {}).get('total_variables', len(report['git_diff']['selected_symbol_ids']))
+            from .diff_selection import selection_status, selection_notice
+            diff = report['git_diff']
+            info['selection_status'] = selection_status(diff)
+            info['selection_note'] = selection_notice(diff)
+            info['analysis_variables'] = info['variables']
+            info['review_task_count'] = integrity['targets']
+            info['variables'] = (diff['selected_row_count'] if info['selection_status'] == 'DIRECT'
+                                 else len(diff['selected_symbol_ids']))
+            if info['selection_status'] == 'DIRECT':
+                info.update({key: diff[key] for key in ('selection_scope', 'selected_row_count',
+                    'selected_object_count', 'selected_container_count', 'selected_impact_counts')})
         if info['scan_lock']:
             info.update(resumable=False, next_action='存在运行锁：等待扫描/复核结束；若进程已退出，确认后移除过期 scan.lock。当前数量来自已保存的结果。')
             return info
@@ -902,6 +955,14 @@ def _saved_run(root, config_path=None, render_only=False, failed_only=False, *, 
     source_reader=None;source_scope=None;source_token=None;source_entered=False
     from .scan_persistence import is_canonical
     runtime_only=is_canonical(out)
+    if runtime_only and not render_only:
+        # Reject old selection semantics before restoring trees or touching a
+        # review receipt. Opening/reporting historical scans remains supported.
+        from .studio.query import QueryService
+        from .diff_selection import require_direct
+        selection = QueryService(out).selection_metadata()
+        if selection:
+            require_direct(selection['values'], selection['fields'])
     if runtime_only:
         from .fact_parts import retry_worker_cleanup
         retry_worker_cleanup(out)
@@ -960,6 +1021,12 @@ def _saved_run(root, config_path=None, render_only=False, failed_only=False, *, 
                 review_integrity=report['review_integrity'], finished=datetime.now(timezone.utc).isoformat()))
             return 2
         queue_file = out/'review/queue.json'
+        if report.get('git_diff') and not render_only:
+            from .diff_selection import require_direct
+            require_direct(report['git_diff'])
+            expected = {key: report['git_diff'].get(key) for key in ('summary_schema', 'impact_schema', 'selection_scope')}
+            if state.get('diff_selection') != expected:
+                raise ValueError('差异复核检查点的 schema / selection_scope 不匹配；请重新差异扫描。历史收据保留。')
         review_stage('核对历史复核收据与队列（剩余量未知）')
         mode = 'report' if render_only else 'review-failed' if failed_only else 'review-resume' if resume else 'review'
         if render_only:

@@ -83,7 +83,8 @@ class StorageShapeDiffTests(unittest.TestCase):
         self.assertEqual(removed['impact']['object_change']['event'], 'STORAGE_SHAPE_CHANGED')
         self.assertEqual(removed['impact']['risk_transition']['code'], 'PRIOR_RISK_UNCLOSED')
         self.assertFalse(removed['impact']['risk_transition']['counts_as_risk_resolution'])
-        self.assertNotIn(removed['symbol_id'], result['selected_symbol_ids'])
+        self.assertIn(removed['symbol_id'], result['selected_symbol_ids'])
+        self.assertNotIn(removed['symbol_id'], result['conservative_symbol_ids'])
 
     def test_scalar_array_transitions_are_not_risk_comparisons(self):
         for old, new in ((SCALAR, ARRAY), (ARRAY, SCALAR)):

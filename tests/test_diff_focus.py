@@ -55,7 +55,7 @@ class DiffFocusTests(unittest.TestCase):
             int main(void){Update();Other();return 0;}'''
         facts, report = self.delta({'a.c': source}, {'a.c': source.replace('changed=1', 'changed=2')})
         self.assertTrue(facts['unknowns'])
-        self.assertEqual(self.selected(facts, report), {'changed', 'unrelated'})
+        self.assertEqual(self.selected(facts, report), {'changed'})
         self.assertIn('c:@unrelated', report['git_diff']['conservative_symbol_ids'])
         self.assertEqual(report['git_diff']['impacts']['c:@unrelated']['impact_class'], 'UNCERTAIN')
         self.assertEqual(report['git_diff']['definite_symbol_ids'], ['c:@changed'])
@@ -70,7 +70,8 @@ class DiffFocusTests(unittest.TestCase):
         source = '''int input,output;int Get(void){return input;}
             void Set(void){output++;}int main(void){if(Get())Set();return 0;}'''
         facts, report = self.delta({'a.c': source}, {'a.c': source.replace('return input;', 'return !input;')})
-        self.assertEqual(self.selected(facts, report), {'input', 'output'})
+        self.assertEqual(self.selected(facts, report), {'input'})
+        self.assertEqual(report['git_diff']['impacts']['c:@output']['impact_class'], 'DEFINITE')
 
     def test_changed_header_macro_only_selects_actual_consumers(self):
         before = {'h.h': '#define VALUE 1\n#define UNUSED 42\n',
@@ -122,7 +123,10 @@ class DiffFocusTests(unittest.TestCase):
         before = {'h.h': '#define VALUE 1\n',
                   'a.c': '#include "h.h"\nunsigned table[2]={VALUE,0};int unrelated;int main(void){return table[0];}void Other(void){unrelated++;}'}
         facts, report = self.delta(before, dict(before, **{'h.h': '#define VALUE 2\n'}))
-        self.assertIn('table[0]', self.selected(facts, report))
+        # The extractor records the initializer on the aggregate, without a
+        # per-element initializer proof. Physical influence remains in accounting.
+        self.assertEqual(self.selected(facts, report), {'table'})
+        self.assertEqual(report['git_diff']['impacts']['c:@table::element::[0]']['impact_class'], 'DEFINITE')
         self.assertNotIn('unrelated', self.selected(facts, report))
 
     def test_preceding_counter_expansion_changes_an_unchanged_initializer(self):
@@ -155,8 +159,9 @@ class DiffFocusTests(unittest.TestCase):
         facts = copy.deepcopy(facts)
         facts['nvic_priorities'][0]['configured_preemption'] = 0
         report['git_diff'] = compare(before, summarize(facts, report), dict(files=[],head_sha='h',base_sha='b'))
-        self.assertEqual(self.selected(facts, report), {'changed'})
+        self.assertEqual(self.selected(facts, report), set())
         self.assertIn('EXECUTION_CONTEXT_CHANGED', report['git_diff']['impacts']['c:@changed']['reasons'])
+        self.assertEqual(report['git_diff']['impacts']['c:@changed']['impact_class'], 'DEFINITE')
 
     def test_function_like_macro_flag_is_part_of_its_consumers_signature(self):
         source = '''typedef int (*Leaf)(int,int);typedef Leaf (*Maker)(void*,void*);

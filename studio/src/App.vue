@@ -319,7 +319,7 @@ async function openHistorySymbol(id:string,symbol:string){
 async function openDiffObject(change:any) {
   await run(async()=>{
     const id=evidenceScan(change)
-    const item=await api(`/scans/${encodeURIComponent(id)}/symbol?symbol_id=${encodeURIComponent(change.symbol_id)}`)
+    const item=await api(`/scans/${encodeURIComponent(id)}/symbol?symbol_id=${encodeURIComponent(change.symbol_id)}&diff=${encodeURIComponent(change.scope==='all'?'all_sides':change.scope||'selected')}`)
     go('variables'); await loadSelection(item)
   })
 }
