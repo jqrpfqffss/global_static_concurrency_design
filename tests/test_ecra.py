@@ -608,9 +608,9 @@ print(completed_jsonl(answer))
         results = review_all(self.root, self.out, cfg, facts, report, "fingerprint", lambda _: None, checkpoint)
         self.assertTrue(all(r["state"] == "TECH_FAILED" for r in results))
         self.assertTrue(all('单次调用超过 0.5 秒' in r['error'] for r in results))
-        self.assertTrue(all(len(r['attempts'][-1]['error_message']) < 100 for r in results))
-        log = self.out/'review'/results[0]['execution']['stdout_file']
-        self.assertIn('partial-review-evidence', log.read_text(encoding='utf-8'))
+        self.assertTrue(all(r['attempt_count'] == 1 and len(r['error']) < 100 for r in results))
+        self.assertFalse(list((self.out/'review').glob('*.jsonl')))
+        self.assertTrue(all('execution' not in r and 'attempts' not in r for r in results))
 
     def test_run_command_reviews_all_targets_without_manual_review(self):
         from subprocess import CompletedProcess

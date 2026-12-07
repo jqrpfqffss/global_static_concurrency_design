@@ -115,7 +115,9 @@ class Scenario:
             if fid not in selected:
                 assert after[fid] == old, ('unselected queue row changed', label, fid)
             elif old.get('attempt_count'):
-                assert after[fid]['attempt_count'] > old['attempt_count']
+                current = after[fid]
+                prior_count = old.get('total_attempt_count', old['attempt_count'])
+                assert current.get('total_attempt_count', current['attempt_count']) > prior_count
         for fid, checksum in retained.items():
             assert sha(self.root / '.ecra/review' / (fid + '.result.json')) == checksum
         for name, checksum in logs.items():
@@ -124,10 +126,11 @@ class Scenario:
             if row['state'] == 'DONE':
                 verify_receipt(self.root, self.root / '.ecra/review', row)
             if row['state'] == 'TECH_FAILED':
-                assert row.get('last_error') and row.get('last_attempt_time') and not row.get('answer')
-                for a in row['attempts'][row.get('attempt_start', 0):]:
-                    for kind in ('stdout', 'stderr', 'prompt'):
-                        assert sha(self.root / '.ecra/review' / a[kind + '_file']) == a[kind + '_sha256']
+                from ecra.review_failure import validate_failure
+                validate_failure(row)
+                assert row['attempt_count'] == sum(c['finding_id'] == row['finding_id'] for c in calls)
+                stem = row['finding_id']+'.'+row['review_request']+'.'
+                assert not any(p.name.startswith(stem) for p in (self.root/'.ecra/review').iterdir())
         states = dict(Counter(r['state'] for r in after_rows))
         if expected is not None:
             assert states == expected, (label, states, expected)

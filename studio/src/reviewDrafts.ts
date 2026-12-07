@@ -1,4 +1,4 @@
-import {personalSession} from './personalStorage'
+import {personalSession} from './personalStorage.ts'
 export type ReviewDraft = {comment:string, handling:string, fingerprint:string, heads:string}
 
 // Only investigation text/state is retained here, never an authoritative decision.

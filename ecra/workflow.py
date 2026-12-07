@@ -42,7 +42,7 @@ REVIEW_REPORT_MODULES = frozenset({
     'review.py', 'review_context.py', 'review_contract.py', 'review_integrity.py',
     'review_presentation.py', 'review_language.py', 'review_summary.py', 'workflow.py',
     'native_consumers.py', 'review_inheritance.py', 'review_sources.py', 'native_review_packet.py', 'review_hash.py', 'review_packet.py',
-    'review_archive.py', 'review_process.py', 'review_session_cleanup.py', 'review_opencode_sessions.py',
+    'review_archive.py', 'review_failure.py', 'review_process.py', 'review_session_cleanup.py', 'review_opencode_sessions.py',
     'opencode_storage.py', 'opencode_protocol.py', 'opencode_command.py', 'opencode_check.py',
 })
 
@@ -80,10 +80,21 @@ _PROJECTION_READ_UPGRADE = {
             '0a59eef24535da54c95668d7f533ba9cf6f313fc723727830b41b58e15f082c5',
     },
     'scan_persistence.py': {
+        # Compact failure publication and Studio projections, same static inputs.
+        '52073e3db609bdcdb4380ba82fb89c13e36e7a7ecf7fc832f58b91e6fccfc23f':
+            '7972ee523bf52c284327be2a44a41ad55c3479903260f65cca7b91fadbe9aba8',
+        'e0e24ec2e78928e65f1b8da905794cc96b2e3ddd1dcf5bbb4f4f9490539b3b2c':
+            'dbe25bee7c69720ba69212e79f7879593067d2c13aab50008dd1a027fa959aa2',
         'ac7f924a0d1609a46daefe88774be5479933e4d415526a1d422502d635d943a7':
             '57b3c534c0f4ae5b787be08c4a7af6517446926f444f4990d3809ee2aecda1dd',
         '3d7be8ff7547f206a0f177766a91dc4837717d42dbbec1c6deb48c4b4704d3ec':
             '7cbad4ac21adb088660cc00712817ef2c276793eb9818308c862bce4cdf27f18',
+    },
+    'garbage_collection.py': {
+        '021c9fb2445e8199afabd564762a9ba00cbfc3bbcea97d1fb1d5c0a284a6b15c':
+            '3212bfc300ce2747cd8f533ba5dcbfc90d7c21f38153d1285c5b08d007ddd79a',
+        '5dff30a3c3d6f9b9544d69b9c8a3bbbaef52bfc0e0d654068a05f89a6216b7d6':
+            '42ebad5c1210d9c7fa5557ee0c287058127efee75c4e40a4252401193cc37026',
     },
 }
 
@@ -798,8 +809,9 @@ def status(root, config_path=None):
             from .scan_store import EvidenceProvider
             archived = ArchivedSources(root, EvidenceProvider(out/'scan.db')) if is_canonical(out) else None
             expected = {f['finding_id']: f for f in review_targets(report)}
+            from .review_failure import compact
             for row in verified_queue:
-                if row.get('state') != 'DONE':
+                if row.get('state') != 'DONE' and not compact(row):
                     continue
                 try:
                     fid = row['finding_id']

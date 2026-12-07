@@ -35,8 +35,9 @@ HISTORICAL_ANSWER = 'Message retained in the shared database.'
 
 
 @contextmanager
-def local_model():
+def local_model(*, fail_once=False):
     completed = []
+    rejected = set()
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -55,6 +56,10 @@ def local_model():
                 content = HISTORICAL_ANSWER
             else:
                 fid = match[1]
+                if fail_once and variable[1] == 'v0' and fid not in rejected:
+                    rejected.add(fid)
+                    self.send_error(400, 'Fixture provider rejected this review')
+                    return
                 answer = answer_for('NEED_MORE_CONTEXT', fid=fid, variable=variable[1])
                 answer['evidence'] = [dict(file='main.c', line=2, claim='中断入口中存在对被测变量的访问。')]
                 answer['reason'] = '已核对归档源码。原始证据保留供复查。' * 4000
@@ -144,15 +149,19 @@ def studio_api(data):
             if not server.started:
                 raise AssertionError('Studio did not start')
 
-            def get(path):
+            def get(path, body=None):
                 with closing(http.client.HTTPConnection(host, port, timeout=10)) as conn:
-                    conn.request('GET', path, headers={'X-ECRA-Session': 'fixture-test', 'Origin': 'http://'+authority})
+                    conn.request('GET' if body is None else 'POST', path,
+                                 body=None if body is None else json.dumps(body).encode(),
+                                 headers={'X-ECRA-Session':'fixture-test', 'Origin':'http://'+authority,
+                                          'Content-Type':'application/json'})
                     with conn.getresponse() as response:
                         body = json.loads(response.read())
                         if response.status != 200:
                             raise AssertionError(body)
                         return body
 
+            get.url = 'http://'+authority+'/#session=fixture-test'
             yield get
         finally:
             server.should_exit = True
@@ -166,8 +175,62 @@ def read_session_state(api, route, *, allow_missing=False):
                        deadline=time.monotonic() + api.operation_timeout)
 
 
+def browser_retry(studio, out, config, failed):
+    from ecra.scan_store import EvidenceProvider
+    from playwright.sync_api import sync_playwright, expect
+    binding = EvidenceProvider(out/'scan.db').metadata()
+    studio('/api/profiles', dict(id=binding['profile_id'], yaml=json.dumps(config, ensure_ascii=False)))
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome')
+        try:
+            page = browser.new_page()
+            artifacts, errors = [], []
+            page.on('request', lambda r: artifacts.append(r.url) if '/ai-artifact?' in r.url else None)
+            page.on('pageerror', lambda e: errors.append(str(e)))
+            page.goto(studio.url)
+            page.get_by_role('link', name='历史与对比', exact=True).click()
+            page.get_by_label('归档 '+out.name, exact=True).get_by_role('button', name='打开结果').click()
+            page.get_by_role('link', name='OpenCode 复核', exact=True).click()
+            page.get_by_role('button', name='v0', exact=True).click()
+            detail = page.locator('.inspector-detail')
+            expect(detail).to_contain_text(failed['error'])
+            expect(detail).to_contain_text('待重新复核')
+            expect(detail.get_by_text('Packet / 提示词 / 原始响应')).to_have_count(0)
+            detail.get_by_role('button', name='查看定义', exact=False).click()
+            expect(page.get_by_label('归档代码内容')).to_contain_text('v0')
+            page.keyboard.press('Escape')
+            page.get_by_role('link', name='变量与风险', exact=True).click()
+            page.locator('.selectable-symbol button').filter(has=page.get_by_text('v0', exact=True)).click()
+            page.get_by_role('tab', name='OpenCode结论', exact=True).click()
+            symbol_detail = page.get_by_label('当前对象的OpenCode结论')
+            expect(symbol_detail).to_contain_text(failed['error'])
+            expect(symbol_detail).to_contain_text('待重新复核')
+            expect(symbol_detail.get_by_text('复核编号与原始执行状态')).to_have_count(0)
+            page.get_by_role('link', name='OpenCode 复核', exact=True).click()
+            with page.expect_response(lambda r: r.url.endswith('/api/tasks') and r.request.method == 'POST') as submitted:
+                page.get_by_role('button', name='仅重试技术失败', exact=True).click()
+            task = submitted.value.json()
+            assert task['mode'] == 'review-failed', task
+            deadline = time.monotonic()+180
+            while time.monotonic() < deadline:
+                task = studio('/api/tasks/'+task['id'])
+                if task['state'] in {'COMPLETE', 'FAILED', 'INTERRUPTED'}:
+                    break
+                time.sleep(.25)
+            assert task['state'] == 'COMPLETE', (task['state'], task.get('error'), task.get('log'))
+            assert not artifacts and not errors, (artifacts, errors)
+        finally:
+            browser.close()
+
+
 @unittest.skipUnless(os.getenv('ECRA_TEST_OPENCODE_EXE'), 'opt in with ECRA_TEST_OPENCODE_EXE=absolute executable')
 class RealOpenCodeCleanupTest(unittest.TestCase):
+    def test_real_technical_failure_and_failed_only_retry(self):
+        self.exercise(cleanup=False, workers=1, count=2, technical_failure=True)
+
+    def test_real_technical_failure_during_session_cleanup(self):
+        self.exercise(cleanup=True, workers=2, count=2, shared=True, technical_failure=True)
+
     def test_real_opencode_live_disk_and_studio(self):
         self.exercise(cleanup=True, workers=3, count=4)
 
@@ -203,7 +266,7 @@ class RealOpenCodeCleanupTest(unittest.TestCase):
             self.assertEqual(database.read_bytes(), before)
             self.assertIsNone(opencode.version)
 
-    def exercise(self, *, cleanup, workers, count, shared=False, retry=False, resume=False):
+    def exercise(self, *, cleanup, workers, count, shared=False, retry=False, resume=False, technical_failure=False):
         case = fixtures.CanonicalScanTests(methodName='runTest')
         case.setUp()
         self.addCleanup(case.doCleanups)
@@ -269,14 +332,14 @@ class RealOpenCodeCleanupTest(unittest.TestCase):
                 self.assertFalse(any('wal_checkpoint' in arg or arg == 'VACUUM' for arg in args))
             return cli(agent, *args)
 
-        with patch.dict(os.environ, env, clear=True), local_model() as (base_url, model_calls):
+        with patch.dict(os.environ, env, clear=True), local_model(fail_once=technical_failure) as (base_url, model_calls):
             configuration = dict(autoupdate=False, share='disabled',
                 enabled_providers=['ecra-fixture'], provider={'ecra-fixture': dict(
                     npm='@ai-sdk/openai-compatible', name='Local replay fixture',
                     options=dict(baseURL=base_url, apiKey='fixture-no-credentials'),
                     models={'fixture': dict(name='fixture', limit=dict(context=200000, output=100000))})})
             write_json(fake_home/'config/opencode/opencode.json', configuration)
-            opencode = Runtime([exe])
+            opencode = Runtime([exe], timeout=120)
             with opencode.maintenance(manual_db, workdir=case.base, shared=True) as maintenance:
                 maintenance.prepare()
                 maintenance.env['OPENCODE_CONFIG_CONTENT'] = json.dumps(configuration)
@@ -308,6 +371,24 @@ class RealOpenCodeCleanupTest(unittest.TestCase):
                             static = sha256(out/'scan.db')
                             result = saved_run(case.root, case.config, resume=True, _out=out)
                             self.assertEqual(sha256(out/'scan.db'), static)
+                        elif technical_failure:
+                            run_canonical(case.root, case.config, scan_id=out.name)
+                            failures = [r for r in runtime(out)['reviews'] if r['state'] == 'TECH_FAILED']
+                            self.assertEqual(len(failures), 1, [(r['failure_stage'], r['error']) for r in failures])
+                            failed, = failures
+                            completed_row, = [r for r in runtime(out)['reviews'] if r['state'] == 'DONE']
+                            self.assertNotIn('execution', failed)
+                            self.assertEqual(failed['failure_stage'], 'ANALYZE')
+                            self.assertFalse(list((out/'review').glob(failed['finding_id']+'.*')))
+                            with studio_api(case.data) as studio:
+                                page = studio(f'/api/scans/{out.name}/ai')
+                                self.assertEqual(page['progress'], dict(total=2, done=1, tech_failed=1, pending=0))
+                                if os.environ.get('ECRA_TEST_BROWSER'):
+                                    browser_retry(studio, out, cfg, failed)
+                                    result = 0
+                                else:
+                                    result = saved_run(case.root, case.config, failed_only=True, _out=out)
+                            self.assertIn(completed_row, runtime(out)['reviews'])
                         elif resume:
                             with patch.object(SessionCleanup, 'after_archive', side_effect=KeyboardInterrupt):
                                 result = run_canonical(case.root, case.config, scan_id=out.name)
@@ -322,6 +403,9 @@ class RealOpenCodeCleanupTest(unittest.TestCase):
                         else:
                             result = run_canonical(case.root, case.config, scan_id=out.name)
                     self.assertIn(result, (0, 1, 2), log.getvalue())
+                # Reopen the observer after the supervised CLI and maintenance
+                # processes have finished. Check the durable vendor history.
+                with maintenance.server() as api:
                     self.assertEqual(read_session_state(api, '/session/'+manual_id), original)
                     self.assertEqual(read_session_state(api, history_route), history)
                     self.assertEqual(read_session_state(api, '/session/'+other_id), other)
@@ -342,13 +426,20 @@ class RealOpenCodeCleanupTest(unittest.TestCase):
             sid = session_from_jsonl(evidence.read_text('utf-8'))[0]
             self.assertIsNotNone(sid)
             archived_ids.append(sid)
-        pending_reasons = []
+        pending_reasons, persisted_deletes = [], []
         for journal in (out/'opencode-session-cleanup').glob('*/ownership.sqlite3'):
             with closing(sqlite3.connect(journal)) as conn:
                 pending_reasons.extend(conn.execute("SELECT finding_id,cleanup_state,reason FROM calls "
                                                     "WHERE cleanup_state != 'DELETED'").fetchall())
-        self.assertEqual(Counter(deleted), Counter(archived_ids) if cleanup else Counter(),
-                         log.getvalue() + repr(pending_reasons))
+                persisted_deletes.extend(sid for sid, in conn.execute("SELECT session_id FROM calls WHERE cleanup_state='DELETED'"))
+        expected_deletes = Counter(archived_ids) if cleanup else Counter()
+        self.assertEqual(Counter(persisted_deletes), expected_deletes, log.getvalue()+repr(pending_reasons))
+        if technical_failure and os.environ.get('ECRA_TEST_BROWSER'):
+            # Studio retries in a separate Python process. Its DELETE is observed
+            # by the durable ownership journal and the vendor readback below.
+            self.assertLessEqual(Counter(deleted), expected_deletes)
+        else:
+            self.assertEqual(Counter(deleted), expected_deletes, log.getvalue()+repr(pending_reasons))
         self.assertNotIn(manual_id, deleted)
         self.assertNotIn(other_id, deleted)
         databases = list((out/'opencode').glob('*/sessions.db'))
@@ -373,11 +464,11 @@ class RealOpenCodeCleanupTest(unittest.TestCase):
             before, after = sizes[0]
             self.assertGreater(before, after, log.getvalue())
         else:
-            self.assertEqual(len(databases), 1)
-            with opencode.maintenance(databases[0], workdir=case.base) as maintenance, maintenance.server() as api:
-                for sid in archived_ids:
+            self.assertEqual(len(databases), 2 if technical_failure else 1)
+            for row, sid in zip(rows, archived_ids):
+                with opencode.maintenance(Path(row['execution']['database']), workdir=case.base) as maintenance, maintenance.server() as api:
                     self.assertEqual(read_session_state(api, '/session/'+sid)['id'], sid)
-            before = after = storage_bytes(databases[0])
+            before = after = sum(storage_bytes(db) for db in databases)
 
         with studio_api(case.data) as studio:
             path = f'/api/scans/{out.name}'
@@ -386,7 +477,7 @@ class RealOpenCodeCleanupTest(unittest.TestCase):
             for stream in ('stdout', 'stderr', 'prompt', 'packet'):
                 query = urlencode(dict(finding_id=row['finding_id'], name=row['execution'][stream+'_file']))
                 self.assertIn('text', studio(path+'/ai-artifact?'+query))
-        print(json.dumps(dict(opencode=opencode.version, level='B_REAL_CLI_LOCAL_MODEL', variables=len(rows), workers=workers, precise_deletes=len(deleted),
+        print(json.dumps(dict(opencode=opencode.version, level='B_REAL_CLI_LOCAL_MODEL', variables=len(rows), workers=workers, precise_deletes=len(persisted_deletes),
                               shared_database=shared, historical_sessions_retained=2,
                               disk_before_compaction=before, disk_after_compaction=after,
                               bytes_reclaimed=before-after, studio_evidence='verified'), ensure_ascii=False))

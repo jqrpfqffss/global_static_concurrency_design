@@ -137,13 +137,14 @@ int main(void)
                 with mock_runtime(['synthetic-cli']),patch('ecra.review.execute',side_effect=responses):
                     out=self.root/'.ecra'/case
                     row,=review_all(self.root,out,cfg,facts,report,'scan',lambda _:None)
-                self.assertEqual([a['stage'] for a in row['attempts']],['ANALYZE','RMW_FACT_CHALLENGE'])
                 self.assertEqual(row['format_fix_count'],0)
                 if case=='corrected':
+                    self.assertEqual([a['stage'] for a in row['attempts']],['ANALYZE','RMW_FACT_CHALLENGE'])
                     self.assertEqual(row['state'],'DONE',row.get('error'))
                     self.assertEqual(verify_receipt(self.root,out/'review',row)['status'],'CONFIRMED')
                 else:
                     self.assertEqual(row['state'],'TECH_FAILED')
+                    self.assertEqual((row['attempt_count'], row['failure_stage']), (2,'RMW_FACT_CHALLENGE'))
                     self.assertNotIn('answer',row)
 
     def test_unavailable_citation_gets_one_source_read_instead_of_a_format_only_request(self):
@@ -157,7 +158,10 @@ int main(void)
             with mock_runtime(['synthetic-cli']),patch('ecra.review.execute',side_effect=answers) as calls:
                 row,=review_all(self.root,self.root/'.ecra'/expected,cfg,facts,report,'scan',lambda _:None)
             self.assertEqual(row['state'],expected,row.get('error'))
-            self.assertEqual([a['stage'] for a in row['attempts']],['ANALYZE','SOURCE_CITATION_CHALLENGE'])
+            if expected == 'DONE':
+                self.assertEqual([a['stage'] for a in row['attempts']],['ANALYZE','SOURCE_CITATION_CHALLENGE'])
+            else:
+                self.assertEqual((row['attempt_count'],row['failure_stage']), (2,'SOURCE_CITATION_CHALLENGE'))
             self.assertEqual(row['format_fix_count'],0)
             prompt=calls.call_args.kwargs.get('input') or calls.call_args.args[0][-1]
             self.assertIn('app.c',prompt)

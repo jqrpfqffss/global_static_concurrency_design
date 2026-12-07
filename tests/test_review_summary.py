@@ -299,7 +299,8 @@ print(json.dumps(dict(type='text', part=dict(text=json.dumps(answer)))))
             self.assertEqual(row['summary_fix_count'], 2)
             self.assertEqual(row['format_fix_count'], 0)
             self.assertEqual(len(calls), 3)
-            self.assertEqual(row['attempts'][-1]['validation_result'], 'FAILED')
+            self.assertEqual(row['attempt_count'], 3)
+            self.assertIn('摘要', row['error'])
 
     def test_zero_retries_disable_and_custom_limit(self):
         original = dict(answer_for(), summary='残缺')
@@ -373,7 +374,8 @@ print(json.dumps(dict(type='text', part=dict(text=json.dumps(answer)))))
         self.out = self.root/'failure'
         row, _ = self.run_values([dict(answer_for(), summary=None), OSError('provider down')])
         self.assertEqual(row['state'], 'TECH_FAILED')
-        self.assertEqual(row['attempts'][-1]['validation_result'], 'EXECUTION_FAILED')
+        self.assertEqual(row['failure_stage'], 'SUMMARY_FIX')
+        self.assertIn('provider down', row['error'])
         row, _ = self.run_values([answer_for()], mode='review-failed')
         self.assertEqual(row['state'], 'DONE', row)
 

@@ -28,6 +28,9 @@ JOURNAL = 'ownership.sqlite3'
 
 
 def compatible_review_implementation(hashed):
+    # Same model inputs and DONE replay checks after compacting technical failures.
+    if hashed == 'd0c85a3c9bc476acecf22fc363d61e5d38be6f92410054f1f5f9af8420253689':
+        return '9deb59437394505090a1c8c80d20eed6cc0d1b3979247fba5ccf7218eb815621'
     if hashed == '360e129617293356a193ba4874d13faf63cc2b091a685892edad6dd26d7060ab':
         return '51256eac8239371fdd17bfc302d1e180b8a248ac9521bf93764bdd1ba0a9a8aa'
     # Exact direct-run/diagnostic change: prompts and archive validation are unchanged.

@@ -386,6 +386,7 @@ class QueryService:
 
     def symbol_ai(self,symbol_id,*,offset=0,limit=20):
         import json
+        from ..scan_persistence import failure_detail
         from .current_results import AI_CTE, EMPTY_AI
         self.evidence._bounds(offset,limit)
         with closing(connect_readonly(self.evidence.path)) as conn:
@@ -401,7 +402,7 @@ class QueryService:
                         raise ValueError('AI 事件身份不一致')
                 except ValueError as exc:
                     row = dict(finding_id=fid,state='TECH_FAILED',error=f'复核收据损坏：{exc}')
-                rows.append(row)
+                rows.append(failure_detail(row))
             return dict(items=rows,total=total,offset=offset,result_revision=revision(conn),
                         next_offset=offset+len(rows) if offset+len(rows)<total else None)
 

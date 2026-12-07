@@ -58,9 +58,9 @@ review:
 
 SUMMARY_FIX 使用已有完整有效复核回答，明确错误和字符上限，优先要求只返回 `{"summary":"修复后的结论"}` 补丁，由程序合并原始有效分析；模型不需要重抄 reason/status/evidence。不传 Packet、不延续源码会话，权限为 `{"*":"deny"}`；长输入经 stdin 原样传入，Prompt 文件永久保存。补丁只允许 summary 一个键，带其它字段的部分对象会拒绝；兼容返回完整 JSON 的旧提供商，但必须严格比较所有非 summary 字段（含值类型、列表顺序、嵌套历史字段），不接受任何重写 reason、status 或证据的回答。提示词明确逐码点计数并预留长度余量，可以整体省略非关键函数名，不能将其切成片段。通过质量门槛才替换当前答案。
 
-执行异常按 `review.retries` 做技术重试；摘要重写按 `summary.fix_retries` 计数。修复响应 JSON 无效才进入最多两次 FORMAT_FIX；它仍须通过原始有效回答的非摘要一致性检查。正文英文进入 LANGUAGE_FIX，摘要英文归 SUMMARY_FIX；既有旧值写回安全挑战和 NVIC 事实挑战仍负责事实复核。不能把摘要故障标为 NEED_MORE_CONTEXT，不能静默归档残缺摘要；失败保留所有原始流和历史，`review-failed` 可重试。
+执行异常按 `review.retries` 做技术重试，摘要重写按 `summary.fix_retries` 计数。修复响应 JSON 无效时最多执行两次 FORMAT_FIX，仍须通过原始有效回答的非摘要一致性检查。正文英文进入 LANGUAGE_FIX，摘要英文归 SUMMARY_FIX。旧值写回安全挑战和 NVIC 事实挑战继续负责事实复核。技术失败保存失败阶段、原因和本轮次数，事件提交后释放原始流，`review-failed` 可重新备包重试。[技术失败工件与存量清理](opencode-technical-failure-retention.md)
 
-逐项 `*.result.json` 和 `queue.json` 的 attempts 保存每一次实际调用：finding_id、stage、trigger_reason、before_summary/after_summary、max_chars、before_chars/after_chars、summary_attempt、technical_retry、model、实际 command 数组、input_method、prompt/stdout/stderr 文件及 SHA-256、started/finished、state、validation_result/validation_error。无法解析或未执行成功时，after_summary/after_chars 为 null，明确保存错误；不伪造修复后文本。model 未显式指定时记录使用 OpenCode 默认配置，不冒称已知提供商实际选用的模型 ID。
+成功收据中的 attempts 保存该轮每一次实际调用的字段，包括finding_id、stage、trigger_reason、before_summary/after_summary、max_chars、before_chars/after_chars、summary_attempt、technical_retry、model、实际 command 数组、input_method、prompt/stdout/stderr 文件及 SHA-256、started/finished、state、validation_result/validation_error。无法解析或未执行成功时，after_summary/after_chars 为 null，明确保存错误；不伪造修复后文本。model 未显式指定时记录使用 OpenCode 默认配置，不冒称已知提供商实际选用的模型 ID。
 
 `summary_correction` 绑定原始有效复核 stdout、SHA-256 和答案摘要，`response_format` 区分 SUMMARY_PATCH/FULL_ANSWER；`summary_validation` 保存策略、变量名、校验范围及状态。收据验证会从原始有效回答和最终响应补丁重新构造完整 answer，复核质量与字段一致性，不能仅凭内存合并值认定有效。HTML 的“原始证据、执行日志与历史复核”展示全部实际调用和文件链接；Markdown 同样附 SUMMARY_FIX/相关 FORMAT_FIX 记录。原回答与补丁分别保留在不可覆盖日志中；摘要修复之后不会再改写其他字段。
 

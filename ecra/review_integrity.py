@@ -3,6 +3,7 @@ from collections import Counter
 import re
 from .common import read_json, write_json
 from .review_summary import validate_summary, summary_settings
+from .review_failure import compact, validate_failure
 
 STATES = {'PENDING', 'DONE', 'TECH_FAILED'}
 VERDICTS = {'CONFIRMED', 'LIKELY', 'REVIEWED_SAFE', 'FALSE_POSITIVE', 'NEED_MORE_CONTEXT'}
@@ -49,7 +50,7 @@ def normalize_review_record(row):
             {k: row[k] for k in ('answer', 'status', 'execution', 'source_evidence') if k in row}]
         row.pop('answer', None)
     set_review_state(row, state, row.get('status') if state == 'DONE' else None)
-    if state == 'TECH_FAILED':
+    if state == 'TECH_FAILED' and not compact(row):
         row.setdefault('error', '旧复核未正常完成；可通过 review-failed 再次复核')
         row.setdefault('last_error', dict(type=row.get('error_type', 'ReviewError'), message=row['error']))
     return row
@@ -94,6 +95,11 @@ def review_integrity(report, records, *, require_terminal=False):
                     errors.append(f'{fid}: 摘要校验失败：{exc}')
         elif state == 'TECH_FAILED' and not row.get('error'):
             errors.append(f'{fid}: TECH_FAILED 缺少 error')
+        elif row.get('receipt_version') == 2:
+            try:
+                validate_failure(row)
+            except (ValueError, TypeError) as exc:
+                errors.append(f'{fid}: {exc}')
         elif state == 'PENDING' and row.get('answer'):
             errors.append(f'{fid}: {state} 不得携带当前有效 answer')
         if state != 'DONE' and row.get('status') is not None:
@@ -145,6 +151,8 @@ def assert_review_archive(report, records, folder, *, require_terminal=True):
             except (OSError, ValueError) as exc:
                 errors.append(f'{fid}: 结果收据缺失或损坏：{exc}')
                 continue
+            if compact(row) and (receipt != row or current != row):
+                errors.append(f'{fid}: 已提交的失败收据与本轮结果不一致')
             for key in ('state', 'status', 'error', 'answer', 'static_classification'):
                 if receipt.get(key) != row.get(key):
                     errors.append(f'{fid}: result 与 queue 的 {key} 不一致')
@@ -167,18 +175,20 @@ def assert_review_archive(report, records, folder, *, require_terminal=True):
 
 def mark_review_stale(folder, row, reason):
     """Invalidate a verdict in every durable view while retaining its history."""
-    if row.get('answer'):
-        previous = dict(state=row.get('state'), status=row.get('status'),
-                        answer=row['answer'], execution=row.get('execution') or {},
-                        source_evidence=row.get('source_evidence'))
-        row['previous_reviews'] = list(row.get('previous_reviews', [])) + [previous]
-    set_review_state(row, 'TECH_FAILED')
-    row.update(error=str(reason), last_error=dict(type='StaleReview', message=str(reason)),
-               error_type='StaleReview', failure_stage='source_or_receipt_validation')
-    row.pop('answer', None)
-    # The immutable terminal event retains its archive. A stale row doesn't
-    # claim ownership of the old terminal receipt or its recovery base.
-    row.pop('archived_files', None)
-    row.pop('review_base_sequence', None)
+    if compact(row):
+        return row  # Already unresolved and still bound to its original scan.
+    from datetime import datetime, timezone
+    from .review_archive import legacy_history
+    # Invalidating static inputs or a damaged verdict is not a model dispatch.
+    # Keep its existing standalone receipt protocol; the old DONE owns its evidence.
+    stale = {k: row[k] for k in ('finding_id', 'static_classification', 'scan_fingerprint') if k in row}
+    if not (folder.parent/'scan.db').is_file():
+        legacy_history(folder, row, save_to=stale)
+    message = str(reason).strip()[:1024] or '复核收据失效'
+    stale.update(error=message, error_type='StaleReview', failure_stage='source_or_receipt_validation',
+                 last_error=dict(type='StaleReview', message=message), attempt_count=0,
+                 last_attempt_time=datetime.now(timezone.utc).isoformat())
+    row.clear()
+    row.update(set_review_state(stale, 'TECH_FAILED'))
     write_json(folder/(row['finding_id']+'.result.json'), row)
     return row

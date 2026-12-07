@@ -112,8 +112,13 @@ def _read_event(finding_id, state, hashed, payload):
         if (hashlib.sha256(payload.encode()).hexdigest() != hashed
                 or row.get('finding_id') != finding_id or row.get('state') != state):
             raise ValueError('AI 事件摘要或身份不一致')
+        if row.get('receipt_version') == 2:
+            from .review_failure import validate_failure
+            validate_failure(row)
+            if type(row.get('review_base_sequence')) is not int or row['review_base_sequence'] <= 0:
+                raise ValueError('技术失败收据缺少分发序列')
         return row
-    except (ValueError, AttributeError) as exc:
+    except (ValueError, AttributeError, TypeError) as exc:
         return dict(finding_id=finding_id, state='TECH_FAILED', error=str(exc), error_type='InvalidReviewEvent')
 
 
@@ -223,6 +228,21 @@ def review_writer(out):
         yield conn
 
 
+def start_failed_retry(conn, ordinal, previous, pending):
+    """Keep a retryable failure current until a worker actually takes it."""
+    with conn:
+        conn.execute('BEGIN IMMEDIATE')
+        snapshot = snapshot_head(conn)
+        watermark = snapshot['watermark']
+        head = review_head(conn, previous['finding_id'], watermark)
+        if (not head or head[1:] != (_encode(previous)[0], 'TECH_FAILED')
+                or conn.execute('SELECT max(sequence) FROM ai_events').fetchone()[0] != watermark):
+            raise ValueError('技术失败重试分发时当前事件已变化')
+        sequence = _insert_event(conn, ordinal, pending, *_encode(pending))
+        _append_snapshot(conn, snapshot['report'], sequence)
+    return sequence
+
+
 def commit_review_result(conn, ordinal, row):
     """Publish one verified receipt, conditional on the head it was issued for."""
     hashed, raw = _encode(row)
@@ -237,6 +257,9 @@ def commit_review_result(conn, ordinal, row):
             raise ValueError('变量不在已初始化的 AI 复核队列中：'+row['finding_id'])
         if conn.execute('SELECT coalesce(max(sequence),0) FROM ai_events').fetchone()[0] != watermark:
             raise ValueError('AI 账本发现水位外事件，拒绝发布')
+        if row.get('receipt_version') == 2:
+            from .review_failure import validate_dispatch
+            validate_dispatch(conn, row)
         if head[1] == hashed:
             return
         if head[0] != row['review_base_sequence'] or head[2] not in {'PENDING', 'TECH_FAILED'}:
@@ -329,8 +352,28 @@ def ai_progress(out):
         return review_progress(_ai_progress(conn, snapshot_head(conn)))
 
 
+def failure_detail(row):
+    """Studio projection for both generations of failure receipts."""
+    if row.get('state') != 'TECH_FAILED':
+        return row
+    detail = {key: row[key] for key in ('finding_id', 'symbol_id', 'name', 'definition_file', 'definition_line',
+              'state', 'status', 'static_classification', 'failure_stage',
+              'error_type', 'error', 'attempt_count', 'last_attempt_time', 'format_fix_count', 'summary_fix_count')
+              if key in row}
+    if not detail.get('error') and row.get('last_error'):
+        previous = row['last_error']
+        detail['error'] = previous.get('message') if isinstance(previous, dict) else str(previous)
+    history = [dict(answer=item['answer']) for item in row.get('previous_reviews', []) if item.get('answer')]
+    if row.get('answer'):
+        history.append(dict(answer=row['answer']))
+    if history:
+        detail['previous_reviews'] = history
+    return detail
+
+
 def ai_page(out, offset=0, limit=50, *, outcome='', search='', revision=None, finding_id='', include_progress=True):
     from .decisions import review_category
+    from .review_failure import compact
     import re
     EvidenceProvider._bounds(offset,limit)
     groups={key:0 for key in ('confirmed','likely','safe','unresolved')}
@@ -347,7 +390,7 @@ def ai_page(out, offset=0, limit=50, *, outcome='', search='', revision=None, fi
         return dict(unchanged=True, revision=current_revision)
     if meta.get('ai_events_version')!=2:
         snapshot=runtime(out)
-        rows=snapshot.get('reviews',[])
+        rows=[failure_detail(row) for row in snapshot.get('reviews',[])]
         current_revision=snapshot.get('revision',0)
         states={}
         labels={}
@@ -361,10 +404,12 @@ def ai_page(out, offset=0, limit=50, *, outcome='', search='', revision=None, fi
             row['outcome']=review_category(row)
             groups[row['outcome']]+=1
         all_total=len(rows)
+        retryable = states.get('TECH_FAILED', 0) + sum(
+            row['state'] == 'PENDING' and row.get('review_retry_mode') == 'review-failed' for row in rows)
         rows=[row for row in rows if (not finding_id or row['finding_id']==finding_id) and (not outcome or row['outcome']==outcome) and
               (not search or any(search in str(row.get(k) or '') for k in ('finding_id','name','symbol_id','definition_file')))]
         return dict(items=rows[offset:offset+limit],total=len(rows),all_total=all_total,states=states,groups=groups,offset=offset,
-                    revision=current_revision, progress=review_progress(states),
+                    revision=current_revision, progress=review_progress(states), retry_failed_count=retryable,
                     next_offset=offset+limit if offset+limit<len(rows) else None)
     with closing(sqlite3.connect((Path(out)/'reviews.db').resolve().as_uri()+'?mode=ro',uri=True)) as conn:
         conn.execute('PRAGMA trusted_schema=OFF')
@@ -387,10 +432,14 @@ def ai_page(out, offset=0, limit=50, *, outcome='', search='', revision=None, fi
              "AND n.sequence>a.sequence AND n.sequence<=?)) ")
         args=[meta['watermark']]*2
         states={}
+        retryable = 0
         if include_progress or not finding_id:
             for state,group,count in conn.execute(cte+'SELECT state,outcome,count(*) FROM latest GROUP BY state,outcome',args):
                 states[state]=states.get(state,0)+count
                 groups[group]+=count
+            retryable = states.get('TECH_FAILED', 0) + conn.execute(cte+
+                "SELECT count(*) FROM latest a JOIN ai_events e ON e.sequence=a.sequence WHERE a.state='PENDING' "
+                "AND json_extract(e.payload,'$.review_retry_mode')='review-failed'", args).fetchone()[0]
         where=[];filters=[]
         if finding_id:where.append('a.finding_id=?');filters.append(finding_id)
         if outcome:where.append('a.outcome=?');filters.append(outcome)
@@ -410,11 +459,31 @@ def ai_page(out, offset=0, limit=50, *, outcome='', search='', revision=None, fi
         labels = _ai_label_page(conn, [item[0] for item in page_rows])
         for fid,state,hashed,payload,group in page_rows:
             row=_read_event(fid,state,hashed,payload)
-            sid,name,file,line = labels.get(fid, (None, None, None, None))
+            before = row.get('review_base_sequence', meta['watermark']+1)
+            recovered_done = state == 'DONE' and 'review_base_sequence' in row and conn.execute(
+                "SELECT 1 FROM ai_events WHERE finding_id=? AND sequence<? AND state='TECH_FAILED' "
+                "AND json_valid(payload) AND json_extract(payload,'$.receipt_version')=2 LIMIT 1", (fid, before)).fetchone()
+            if compact(row) or recovered_done or row.get('error_type') == 'StaleReview' and not row.get('previous_reviews'):
+                # Historical answers remain in their original immutable events.
+                history = []
+                for old_hash, old_raw in conn.execute(
+                        "SELECT hash,payload FROM ai_events WHERE finding_id=? AND state='DONE' AND sequence<? ORDER BY sequence",
+                        (fid, before)):
+                    saved = _read_event(fid, 'DONE', old_hash, old_raw)
+                    if saved.get('answer'):
+                        if not history:
+                            history.extend(item for item in saved.get('previous_reviews', []) if item.get('answer'))
+                        history.append({k:v for k,v in saved.items() if k not in {'previous_reviews','attempts'}}
+                                       if recovered_done else dict(answer=saved['answer']))
+                if history or not recovered_done:
+                    row['previous_reviews'] = history
+            row = failure_detail(row)
+            sid,name,file,line = labels.get(fid, tuple(row.get(k) for k in
+                                                     ('symbol_id','name','definition_file','definition_line')))
             row.update(symbol_id=sid,name=name,definition_file=file,definition_line=line,outcome=group)
             rows.append(row)
         return dict(items=rows,total=total,all_total=sum(states.values()),states=states,groups=groups,offset=offset,
-                    revision=current_revision, progress=review_progress(states),
+                    revision=current_revision, progress=review_progress(states), retry_failed_count=retryable,
                     next_offset=offset+len(rows) if offset+len(rows)<total else None)
 
 

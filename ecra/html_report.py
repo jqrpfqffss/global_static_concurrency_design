@@ -1536,7 +1536,7 @@ document.addEventListener('toggle',async event=>{const d=event.target;if(!d.matc
         if r['state'] in {'TECH_FAILED', 'STALE', 'FAILED'} and r.get('answer'):
             explanation += '<p>旧回答已失效，仅在原始记录中保留，不作为本轮结论或证据。</p>'
         message = r.get('error', '')
-        if is_english_prose(message):
+        if is_english_prose(message) and r.get('receipt_version') != 2:
             message = '复核执行或校验未完成，请查看下方原始日志中的错误详情。'
         error = '<details><summary>复核未完成的原因</summary><p>' + esc(message) + '</p></details>' if message and not local_pending(r) else ''
         execution = r.get('execution', {})

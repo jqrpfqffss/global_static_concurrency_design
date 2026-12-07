@@ -13,6 +13,7 @@ import uuid
 
 from .common import read_json, write_json
 from .review_process import ReviewStop, execute
+from .review_failure import compact, failure_receipt, validate_failure
 from .review_hash import digest
 from .case_library import case_library_section
 from .review_contract import (CONTRACT_PROMPT, STATUSES, validate_minimal_answer,
@@ -110,7 +111,7 @@ def _provider_error_message(event):
     parts = [str(error.get('name', 'ProviderError'))]
     if data.get('statusCode') is not None:
         parts.append('HTTP ' + str(data['statusCode']))
-    message = data.get('message', error.get('message', '提供商调用失败；见原始事件日志'))
+    message = data.get('message', error.get('message', '提供商调用失败，未提供错误说明'))
     parts.append(str(message)[:1000])
     return 'OpenCode error event: ' + ': '.join(parts)
 
@@ -301,6 +302,9 @@ def validate_result_receipt(root, folder, receipt, finding_id, fingerprint, clas
     state = receipt.get('state')
     if state not in {'DONE', 'TECH_FAILED'} or normalize_review_record(receipt)['state'] != state:
         raise ValueError('结果收据缺少已验证的完成状态')
+    if receipt.get('receipt_version') == 2:
+        validate_failure(receipt)
+        return
     if state == 'DONE':
         if receipt.get('receipt_version') == 1:
             execution = receipt['execution']
@@ -618,12 +622,13 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
         if unknown:
             raise ValueError('复核批次包含当前静态检查点之外的 ID：' + ', '.join(sorted(unknown)))
     native = (out/'scan.db').is_file()
-    from .review_archive import archive_receipt, review_inventory, keep_damaged_receipt, reconcile_reviews, write_receipt
+    from .review_archive import (archive_receipt, review_inventory, keep_damaged_receipt, reconcile_reviews,
+                                 release_failed_dispatch, write_receipt, write_work_journal, seal_failure_journal, legacy_history)
     from .scan_persistence import commit_review_result, review_head, review_writer, snapshot_head
     assert_review_integrity(report, [dict(finding_id=f['finding_id'], state='PENDING') for f in targets])
     from .workflow import read_queue
     rows = read_queue(out)
-    if mode != 'run' or native:
+    if mode != 'run' or native or rows:
         from .review_sources import ArchivedSources, source_scope
         from .scan_store import EvidenceProvider
         archived = ArchivedSources(root, EvidenceProvider(out/'scan.db')) if native else None
@@ -654,7 +659,10 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
             ledger[fid] = set_review_state(dict(finding_id=fid,
                 static_classification=finding.get('static_classification'),
                 scan_fingerprint=fingerprint, review_request=uuid.uuid4().hex), 'PENDING')
-            if mode == 'review-failed' or old['state'] == 'TECH_FAILED':
+            prior_count = old.get('total_attempt_count', old.get('attempt_count', 0))
+            if prior_count:
+                ledger[fid]['attempt_count'] = prior_count
+            if mode == 'review-failed' or old['state'] == 'TECH_FAILED' or old.get('review_retry_mode') == 'review-failed':
                 ledger[fid]['review_retry_mode'] = 'review-failed'
 
     def save_queue():
@@ -705,7 +713,7 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
             # Keep completed receipts, and make unstarted work resumable.
             # No model attempt/failure is fabricated for a shared failure.
             for fid, old in previous.items():
-                if old['state'] == 'DONE':
+                if old['state'] in {'DONE', 'TECH_FAILED'}:
                     ledger[fid] = old
             message = f'OpenCode 初始化失败，复核尚未启动：{type(exc).__name__}: {exc}'
             write_json(folder/'initialization-error.json', dict(
@@ -719,9 +727,15 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
             assert_review_integrity(report, list(ledger.values()), require_terminal=False)
             progress(message)
             raise ReviewInitializationError(message) from exc
+    delayed_retries = {}
     if native:
         from .review_archive import seal_manual_context
-        seal_manual_context(out, previous.values())
+        seal_manual_context(out, previous.values(), auto_review={f['finding_id'] for f in selected} if enabled else ())
+        if enabled:
+            for finding in selected:
+                fid = finding['finding_id']
+                if previous[fid]['state'] == 'TECH_FAILED':
+                    delayed_retries[fid], ledger[fid] = ledger[fid], previous[fid]
         append_runtime(out, dict(run_status='REVIEW_RUNNING'), list(ledger.values()))
     else:
         save_queue()
@@ -794,11 +808,11 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                 manual_context[path.relative_to(folder).as_posix()] = dict(sha256=_sha(path), size=path.stat().st_size)
     shared_refs = {}
 
-    def release_shared():
+    def release_shared(*, failed_batch=False):
         from .fact_parts import discard_worker_files
         for path, expected in shared_files.items():
             try:
-                if _sha(path) == expected and _sha(out/'evidence'/expected) == expected:
+                if _sha(path) == expected and (failed_batch or _sha(out/'evidence'/expected) == expected):
                     discard_worker_files(path)
             except OSError as exc:
                 progress(f'共享复核材料保留待清理 {path}：{exc}')
@@ -826,44 +840,46 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                     old = historical
             except (OSError, ValueError, KeyError, TypeError):
                 pass
+        prior_attempts = old.get('attempts', []) if old.get('state') != 'TECH_FAILED' else []
         result = set_review_state(dict(finding_id=fid, scan_fingerprint=fingerprint,
             receipt_version=1,
             static_classification=finding.get('static_classification'),
-            attempts=list(old.get('attempts', [])), attempt_count=old.get('attempt_count', 0),
-            attempt_start=len(old.get('attempts', [])),
-                format_fix_count=0, last_attempt_time=old.get('last_attempt_time')), 'PENDING')
+            attempts=list(prior_attempts), attempt_count=old.get('total_attempt_count', old.get('attempt_count', 0)),
+            attempt_start=len(prior_attempts),
+            format_fix_count=0, last_attempt_time=old.get('last_attempt_time')), 'PENDING')
         result['stale_writeback_challenge_count'] = 0
         result['nvic_fact_challenge_count'] = 0
         result['summary_fix_count'] = 0
-        # Timestamp all inputs too: reruns never overwrite a historical receipt.
-        stem = fid + '.' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f') + '-' + uuid.uuid4().hex[:8]
+        # Each dispatch owns its inputs, including an interrupted preparation.
+        request = ledger[fid]['review_request']
+        stem = fid + '.' + request
         attempt_receipt = folder / (stem + '.execution.json')
         packet_path = folder / (stem + '.input.json')
         prompt_path = folder / (stem + '.prompt.txt')
 
         owner = None
-        if native and enabled:
+        if enabled:
             from .review_archive import _writer_birth
             owner = dict(pid=os.getpid(), creation_filetime=_writer_birth(os.getpid()),
-                         sequence=issued[fid], request=ledger[fid]['review_request'],
+                         sequence=issued.get(fid), request=request,
                          packet=packet_path.name, prompt=prompt_path.name)
 
         def save_execution(*, closed=False):
             journal = dict(result, work_owner=dict(owner, closed=closed)) if owner else result
             if closed:
-                write_receipt(attempt_receipt, journal)
+                write_work_journal(attempt_receipt, journal)
             else:
                 write_json(attempt_receipt, journal)
 
         if owner:
-            write_receipt(attempt_receipt, dict(finding_id=fid, scan_fingerprint=fingerprint, work_owner=owner))
+            write_work_journal(attempt_receipt, dict(finding_id=fid, scan_fingerprint=fingerprint, work_owner=owner))
 
         def fail(exc, stage):
             set_review_state(result, 'TECH_FAILED')
             result.pop('answer', None)
             result.pop('source_evidence', None)
-            result.update(error=f'{type(exc).__name__}: {exc}', error_type=type(exc).__name__,
-                          failure_stage=stage, last_error=dict(type=type(exc).__name__, message=str(exc)))
+            result.update(error=str(exc) or type(exc).__name__, error_type=type(exc).__name__,
+                          failure_stage=stage, last_attempt_time=_now())
 
         try:
             if native_database is not None:
@@ -902,7 +918,7 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
             semantic_prompt = prompt
             prompt += summary_prompt(summary_config, variable_name)
             prompt += '\nfinding_id 必须原样返回：' + fid
-            if 'Timeout' in str(old.get('last_error', old.get('error', ''))):
+            if 'Timeout' in str(old.get('error_type', '')) or 'Timeout' in str(old.get('last_error', old.get('error', ''))):
                 prompt += '\n上次复核超时；本次严格按 Packet 导航检查全部访问及直接关联源码，避免无关全仓扫描。'
             key_settings = dict({k: v for k, v in settings.items() if k in {'command', 'model'}}, summary=summary_config)
             result.update(cache_key=digest([fingerprint, packet, prompt, key_settings, implementation]),
@@ -917,18 +933,11 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                 except (OSError, ValueError, KeyError, TypeError) as exc:
                     result['cache_error'] = str(exc)
                 else:
+                    # The cached round never created work files.
+                    attempt_receipt.unlink(missing_ok=True)
                     return dict(old, cached=True)
-            replacing_manual = not enabled and native and bool(old.get('manual_exports'))
-            if not enabled and not replacing_manual:
-                # Prepared packets are explicitly requested outputs for manual use.
-                packet_path = folder/(fid+'.input.json')
-                prompt_path = folder/(fid+'.prompt.txt')
             write_json(packet_path, packet, indent=1)
             prompt_path.write_text(prompt, encoding='utf-8')
-            if replacing_manual:
-                from .review_archive import publish_manual_export
-                packet_path = publish_manual_export(out, old, packet_path, fid+'.input.json')
-                prompt_path = publish_manual_export(out, old, prompt_path, fid+'.prompt.txt')
             result.update(packet_file=packet_path.name, packet_sha256=_sha(packet_path),
                           prompt_file=prompt_path.name, prompt_sha256=_sha(prompt_path))
             if (mode == 'run' and enabled and old.get('state') == 'DONE'
@@ -950,6 +959,8 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                     {k: v for k, v in old.items() if k not in {'previous_reviews', 'attempts'}}]
             elif old.get('previous_reviews'):
                 result['previous_reviews'] = old['previous_reviews']
+            elif not native and old.get('previous_done_sha256'):
+                result['previous_reviews'] = legacy_history(folder, old)
             if not enabled:
                 result['error'] = 'OpenCode 自动复核已关闭；证据包已生成'
                 return result
@@ -1044,7 +1055,8 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                             review_answer_text(proc.stdout)
                         except ReviewExecutionError as exc:
                             raise type(exc)(f'OpenCode exit={proc.returncode}: {exc}') from exc
-                        raise ReviewExecutionError(f'OpenCode exit={proc.returncode}: {proc.stderr}')
+                        diagnostic = proc.stderr.strip() or '进程未提供错误说明'
+                        raise ReviewExecutionError(f'OpenCode exit={proc.returncode}: {diagnostic}')
                     # Provider errors must not be mistaken for malformed JSON.
                     record['validation_state'] = 'VALIDATING_OUTPUT'
                     extracted = review_answer_text(proc.stdout)
@@ -1287,35 +1299,27 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
             fail(exc, stage)
             if isinstance(exc, TimeoutError) or type(exc).__name__ == 'TimeoutExpired':
                 message = f'OpenCode 单次调用超过 {settings.get("timeout_seconds", 300)} 秒'
-                result.update(error=message, last_error=dict(type=type(exc).__name__, message=message))
-            result['last_attempt_time'] = result['last_attempt_time'] or _now()
-            if not packet_path.exists():
-                packet_path = folder / (stem + '.failed-input.json')
-                write_json(packet_path, dict(finding_id=fid, finding=finding, preparation_error=str(exc)))
-            if not prompt_path.exists():
-                prompt_path.write_text('复核准备失败；见 packet 和 last_error。', encoding='utf-8')
-            result.update(packet_file=packet_path.name, packet_sha256=_sha(packet_path),
-                          prompt_file=prompt_path.name, prompt_sha256=_sha(prompt_path))
-            if not result.get('execution'):
-                # Even launch/preparation failures have inspectable empty streams.
-                result['attempt_count'] += 1
-                execution = dict(number=len(result['attempts']) + 1, state='TECH_FAILED',
-                    stage=result['failure_stage'], started=_now(), finished=_now(),
-                    model=settings.get('model', 'OpenCode configured default'),
-                    error_type=result['error_type'], error_message=result['error'],
-                    prompt_file=prompt_path.name, prompt_sha256=_sha(prompt_path),
-                    packet_file=packet_path.name, packet_sha256=_sha(packet_path))
-                for stream in ('stdout', 'stderr'):
-                    path = folder / (stem + '.' + stream + '.txt')
-                    path.write_text(str(exc) if stream == 'stderr' else '', encoding='utf-8')
-                    execution[stream + '_file'], execution[stream + '_sha256'] = path.name, _sha(path)
-                result['execution'] = execution
-                result['attempts'].append(execution)
+                result['error'] = message
         if result['state'] == 'DONE':
             try:
                 validate_result_receipt(root, folder, result, fid, fingerprint, finding.get('static_classification'))
-            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 fail(exc, 'source_or_receipt_validation')
+        if result['state'] == 'TECH_FAILED':
+            row = failure_receipt(result, request)
+            if native:
+                row['review_base_sequence'] = issued[fid]
+            else:
+                legacy_history(folder, old, save_to=row)
+            validate_result_receipt(root, folder, row, fid, fingerprint, finding.get('static_classification'))
+            # This small replay intent is private to the dispatch. Partial writes,
+            # failed commits and locked files retain their own recovery journal.
+            attempts = [{k: v for k, v in record.items() if k in ('prompt_file', 'stdout_file', 'stderr_file')}
+                        for record in result['attempts'][result['attempt_start']:]]
+            if owner is None:  # Failed preparation of an explicit manual export.
+                owner = dict(request=request, sequence=issued.get(fid), packet=stem+'.input.json', prompt=stem+'.prompt.txt')
+            seal_failure_journal(attempt_receipt, row, owner, attempts)
+            return row
         return result
 
     selected_ids = {f['finding_id'] for f in selected}
@@ -1334,6 +1338,11 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
     def completed(row, writer, *, notify=True):
         nonlocal command_error, shared_inputs_registered
         fid = row['finding_id']
+        if not enabled and row['state'] == 'PENDING':
+            from .review_archive import publish_manual_export
+            for field, suffix in [('packet', '.input.json'), ('prompt', '.prompt.txt')]:
+                staged = folder / row[field+'_file']
+                row[field+'_file'] = publish_manual_export(out, previous[fid], staged, fid+suffix).name
         if native:
             latest = snapshot_head(writer)
             head = review_head(writer, fid, latest['watermark'])
@@ -1349,7 +1358,7 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                 for name in row['manual_exports']:
                     with (folder/name).open('r+b') as stream:
                         os.fsync(stream.fileno())
-            else:
+            elif not compact(row):
                 if fid in interrupted:
                     row['interrupted_files'] = interrupted[fid]
                 row['archived_files'] = review_inventory(out, row)
@@ -1370,11 +1379,13 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                 if row['state'] in {'DONE', 'TECH_FAILED'}:
                     validate_result_receipt(root, folder, row, fid, fingerprint, row['static_classification'])
             commit_review_result(writer, ordinals[fid], row)
+            if compact(row):
+                release_failed_dispatch(out, row, progress, interrupted.get(fid, {}), writer)
             if shared_refs and not shared_inputs_registered:
                 shared_inputs.callback(release_shared)
                 shared_inputs_registered = True
         elif not row.get('cached'):
-            if cleanup and cleanup.run:
+            if enabled:
                 row['review_request'] = ledger[fid]['review_request']
             cache = folder/(fid+'.result.json')
             write_receipt(cache, row)
@@ -1389,13 +1400,23 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                 if row.get('error_type') == 'DatabaseIncompatible':
                     capabilities['storage'] = 'INCOMPATIBLE'
         ledger[fid] = row
+        if not native:
+            save_queue()
+            if compact(row):
+                release_failed_dispatch(out, row, progress)
         if runtime is not None:
             # Publication is serialized with the archive writer, never raced
             # by model workers sharing write_json's temporary filename.
-            write_json(folder/'opencode-capabilities.json', runtime.report())
+            try:
+                write_json(folder/'opencode-capabilities.json', runtime.report())
+            except OSError as exc:
+                if not compact(row):
+                    raise
+                try:
+                    progress(f'{fid} 技术失败已提交，运行能力诊断未更新：{str(exc)[:240]}')
+                except OSError:
+                    pass
         completed_rows.append(row)
-        if not native:
-            save_queue()
         from .review_archive import release_committed
         damaged = release_committed(out, row, progress, aliases=bool(previous[fid].get('manual_exports')))
         if cleanup:
@@ -1409,6 +1430,14 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
     if enabled:
         progress(f'OpenCode 复核：共 {len(selected)} 项，并发上限 {min(workers, len(selected))}')
     with review_writer(out) if native else nullcontext() as writer:
+        def claim(finding):
+            fid = finding['finding_id']
+            if fid in delayed_retries:
+                from .scan_persistence import start_failed_retry
+                pending = delayed_retries.pop(fid)
+                issued[fid] = start_failed_retry(writer, ordinals[fid], ledger[fid], pending)
+                ledger[fid] = pending
+
         if native:
             watermark = snapshot_head(writer)['watermark']
             for finding in selected:
@@ -1422,6 +1451,7 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                 stop.check()
                 if command_error:
                     break
+                claim(finding)
                 completed(process(index, finding), writer)
         else:
             # Keep at most one in-flight variable per worker. A completed row
@@ -1434,6 +1464,7 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                     if not stop.is_set() and command_error is None:
                         item = next(pending, None)
                         if item is not None:
+                            claim(item[1])
                             futures.add(executor.submit(process, *item))
 
                 try:
@@ -1468,6 +1499,8 @@ def _review_all(root, out, cfg, facts, report, fingerprint, progress, on_result,
                     raise
         stop.check()
     rows = list(ledger.values()) if native else save_queue()
+    if native and enabled and not shared_inputs_registered and all(compact(ledger[f['finding_id']]) for f in selected):
+        release_shared(failed_batch=True)
     if command_error:
         message = f'OpenCode 公共配置失败，已停止派发后续变量；已归档结果保留：{command_error}'
         write_json(folder/'configuration-error.json', dict(stage='configuration', error=message, created_at=_now()))

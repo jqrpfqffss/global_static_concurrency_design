@@ -118,13 +118,45 @@ def measure(root, count, workers):
                 evidence=evidence, databases=sum((out/name).stat().st_size for name in ('scan.db','reviews.db')))
 
 
+def measure_failures(root, count, workers):
+    """Three calls per finding, including two unsuccessful language corrections."""
+    from ecra.scan_persistence import archive_audit
+    out = root/'scans'/'failure-bench'
+    source = 'int shared;\nvoid IRQ(void){shared++;}\n'
+    facts = dict(variables=[], contexts=[], functions=[], calls=[])
+    report = dict(findings=[dict(finding_id=f'F{i:05}', variable_name='shared',
+                                 static_classification='SUSPECT', accesses=[]) for i in range(count)])
+    publish_scan(out/'scan.db', facts, report, scan_id=out.name, project_id='bench',
+                 provenance=dict(archived_sources=[dict(file='app.c', text=source,
+                                 sha256=hashlib.sha256(source.encode()).hexdigest())]))
+    def model(argv, **options):
+        fid = options['stdout_path'].name.split('.')[0]
+        answer = answer_for(fid=fid)
+        answer['evidence'] *= 3
+        answer['evidence'][2] = dict(answer['evidence'][2], claim='The interrupt updates the shared value.')
+        return CompletedProcess(argv, 0, json.dumps(answer, ensure_ascii=False), '')
+
+    with mock_runtime(['synthetic-storage-benchmark']), patch('ecra.review.execute', side_effect=model), patch.dict(
+            os.environ, XDG_CONFIG_HOME=str(root/'config'), XDG_DATA_HOME=str(root/'data'), OPENCODE_DB=''):
+        rows = review_all(root, out, dict(review=dict(enabled=True, retries=0, workers=workers), analysis={}),
+                          facts, report, 'fixed', progress=lambda _: None)
+    assert len(rows) == count and all(row['state'] == 'TECH_FAILED' and row['failure_stage'] == 'LANGUAGE_FIX'
+                                      and row['attempt_count'] == 3 for row in rows), rows[0]
+    archive_audit(out)
+    return dict(count=count, workers=workers, final=size(out), allocated=size(out, allocation=True),
+                review=size(out/'review'), evidence=size(out/'evidence'), reviews_db=(out/'reviews.db').stat().st_size,
+                evidence_files=sum(p.is_file() for p in (out/'evidence').iterdir()))
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--counts', nargs='+', type=int, default=[10, 100, 1000])
     parser.add_argument('--workers', type=int, default=1)
+    parser.add_argument('--failures', action='store_true')
     args = parser.parse_args()
     destination = managed_root()
     destination.mkdir(exist_ok=True)
     with TemporaryDirectory(dir=destination, prefix='review-bench-') as temp:
         for count in args.counts:
-            print(json.dumps(measure(Path(temp), count, args.workers)), flush=True)
+            root = Path(temp)/str(count)
+            print(json.dumps((measure_failures if args.failures else measure)(root, count, args.workers)), flush=True)

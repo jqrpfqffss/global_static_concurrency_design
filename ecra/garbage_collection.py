@@ -210,23 +210,45 @@ def _index_references(folder, index, refs):
 
 
 def _review_duplicates(folder, conn, duplicates, relocated):
-    from .review_archive import duplicate_files, validate_event_archives
+    from .review_archive import WORK_ID, _originals, audit_originals, duplicate_files, local_name, review_original, validate_event_archives
     from .scan_persistence import snapshot_head
     snapshot = snapshot_head(conn)
-    if snapshot.get('ai_events_version') != 2:
+    if snapshot.get('ai_events_version') not in {1, 2}:
         return
     validate_event_archives(folder, folder/'reviews.db')
-    for fid, raw in conn.execute(
-            "SELECT a.finding_id,a.payload FROM ai_events a WHERE a.sequence<=? "
-            "AND a.state IN ('DONE','TECH_FAILED') AND json_type(a.payload,'$.archived_files')='object' "
+    if snapshot['ai_events_version'] == 1:
+        events = conn.execute(
+            "SELECT a.finding_id,a.state,a.hash,a.payload FROM json_each(?) ref JOIN ai_events a "
+            "ON a.sequence=json_extract(ref.value,'$.sequence') AND a.hash=json_extract(ref.value,'$.hash') "
+            "AND a.finding_id=json_extract(ref.value,'$.finding_id') WHERE a.state='TECH_FAILED'",
+            (json.dumps(snapshot['reviews']),))
+    else:
+        events = conn.execute(
+            "SELECT a.finding_id,a.state,a.hash,a.payload FROM ai_events a WHERE a.sequence<=? "
+            "AND (a.state='TECH_FAILED' OR a.state='DONE' AND json_type(a.payload,'$.archived_files')='object') "
             "AND (SELECT state FROM ai_events WHERE finding_id=a.finding_id AND sequence<=? "
             "ORDER BY sequence DESC LIMIT 1) IN ('DONE','TECH_FAILED')",
-            (snapshot['watermark'], snapshot['watermark'])):
+            (snapshot['watermark'], snapshot['watermark']))
+    for fid, state, hashed, raw in events:
         row = json.loads(raw)
-        if row.get('finding_id') != fid or 'review_base_sequence' not in row:
-            continue
-        for path, hashed in duplicate_files(folder, row, aliases=True, relocated=relocated):
-            duplicates[path] = hashed
+        if row.get('finding_id') != fid or row.get('state') != state or hashlib.sha256(raw.encode()).hexdigest() != hashed:
+            raise ValueError('复核事件身份或摘要损坏，保留工作副本')
+        if 'archived_files' in row and 'review_base_sequence' in row:
+            duplicates.update(duplicate_files(folder, row, aliases=True, relocated=relocated))
+        elif state == 'TECH_FAILED' and row.get('receipt_version') != 2:
+            # Before per-event archives, only a verified manifest index can
+            # resolve a removed working name on reopen/import.
+            for name, expected in _originals(row):
+                if not re.fullmatch(re.escape(fid)+r'\.'+WORK_ID+r'\.(?:attempt\d+\.[A-Z_]+\.)?(?:input\.json|failed-input\.json|prompt\.txt|jsonl|stderr\.txt|stdout\.txt)', name):
+                    continue
+                path = local_name(folder/'review', name)
+                source = (relocated or {}).get(path, path)
+                if source.is_file() and sha256(source) == expected:
+                    for entry in audit_originals(folder, name):
+                        if entry['sha256'] == expected:
+                            review_original(folder/'review', {name: entry}, name, expected)
+                            duplicates[path] = expected
+                            break
 
 
 def _checkpoint_cache(data,path,refs):

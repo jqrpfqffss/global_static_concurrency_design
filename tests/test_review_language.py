@@ -80,12 +80,13 @@ class ReviewLanguageTests(unittest.TestCase):
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 validate_correction(self.english(), value)
 
-    def test_failed_language_repair_keeps_static_suspect_and_raw_evidence(self):
+    def test_failed_language_repair_keeps_static_suspect_and_round_count(self):
         bad = dict(self.translated(), status='REVIEWED_SAFE')
         row, _ = self.run_review([self.english(), bad, bad])
         self.assertEqual(row['state'], 'TECH_FAILED')
         self.assertEqual(row['static_classification'], 'SUSPECT')
-        self.assertEqual(len(row['attempts']), 3)
+        self.assertEqual(row['attempt_count'], 3)
+        self.assertEqual(row['failure_stage'], 'LANGUAGE_FIX')
         self.assertNotIn('answer', row)
 
     def test_legacy_prose_is_not_mixed_into_current_chinese_reports(self):

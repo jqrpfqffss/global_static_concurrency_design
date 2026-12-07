@@ -16,7 +16,7 @@ ECRA 为每次调用复制子进程环境。配置、日志、缓存、维护进
 
 变量结论、收据和原始输出可靠归档后，清理队列才处理该变量。清理核对 OpenCode 程序、会话库、调用身份、归档哈希和进程退出状态。若查询到子会话，会保留整棵树并记录原因。清理范围限于已归档的当前调用。自动压缩和强制 WAL 写回仅用于 ECRA 创建的默认独立库。
 
-清理失败时已归档结论保持 `DONE`，其他变量继续复核。用「继续复核剩余项」或 `review-resume` 会按账本绑定的原库和归档补偿清理，即使已无变量待复核。`OPENCODE_DB` 的新配置仅用于新调用。技术失败保留会话和原件，可以用 `review-failed` 重试。清理状态位于扫描目录的 `opencode-session-cleanup/`。Studio 和导出报告使用 `workspace` 内的 ECRA 归档。
+清理失败时已归档结论保持 `DONE`，其他变量继续复核。用「继续复核剩余项」或 `review-resume` 会按账本绑定的原库和归档补偿清理，即使已无变量待复核。`OPENCODE_DB` 的新配置仅用于新调用。技术失败的 OpenCode 原生会话沿用原库的保留策略。ECRA 在发布最小失败事件后释放该变量的 Packet、提示词和原始流，`review-failed` 从扫描库重新准备输入。会话清理状态位于扫描目录的 `opencode-session-cleanup/`。Studio 和导出报告使用 `workspace` 内的 ECRA 归档。[技术失败工件与存量清理](opencode-technical-failure-retention.md)
 
 ## 接口与验证
 

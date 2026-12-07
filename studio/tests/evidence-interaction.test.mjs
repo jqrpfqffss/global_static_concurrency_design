@@ -168,6 +168,7 @@ function pendingSelection() {
   const values = {
     requireScanReady() {}, selectionGeneration: 0, scan: { value: 'scan-a' },
     evidenceScan: () => 'scan-a', detailScan: { value: 'scan-a' }, editing: null,
+    conflictLatest: { value:null }, pendingOperation: { value:null }, personalSession: { getItem: () => null },
     drafts: { get: () => undefined }, headsKey: () => '[]', api: () => pending,
     listAligned: { value: true }, rememberSelectionPosition() {},
     async rememberList() { saved.push(values.selected.value?.symbol_id) }
@@ -209,6 +210,7 @@ test('re-reading the same canonical object keeps the chosen tab and source locat
     requireScanReady() {}, selectionGeneration: 0, scan: { value: 'scan-a' },
     evidenceScan: () => 'scan-a', detailScan: { value: 'scan-a' }, editing: null,
     drafts: { get: () => undefined }, headsKey: () => '[]',
+    conflictLatest: {value:null}, pendingOperation: {value:null}, personalSession: {getItem: () => null},
     api: async () => ({ items: [], heads: [], fingerprint: 'f', handling_status: 'TODO' }),
     listAligned: { value: true }, rememberList: async () => {}, rememberSelectionPosition: () => {}
   }
@@ -231,7 +233,7 @@ function navigationState(all, position) {
     scan: { value: 'scan-a' }, offset: { value: Math.floor(position / 50) * 50 }, total: { value: all.length },
     items: { value: [] }, selected: { value: all[position] }, selectionAnchor: { value: null },
     search: { value: '' }, classification: { value: '' }, humanFilter: { value: '' }, extra: { value: { diff: '' } },
-    listAligned: {value: true}, listScope: () => 'pending', run: async task => task()
+    advanced: {value:{}}, listAligned: {value: true}, listScope: () => 'pending', run: async task => task()
   }
   values.items.value = all.slice(values.offset.value, values.offset.value + 50)
   values.selectedIndex = { get value() { return values.items.value.findIndex(item => row(item) === row(values.selected.value)) } }
@@ -277,11 +279,12 @@ for (const remaining of [100, 0]) {
     const values = {
       requireScanReady() {}, summary: { value: { diff: false, result_revision: '2:0:0' } }, listRequest: 0, listError: {value:''}, listRevision: {value:''}, appliedListKey: {value:''}, loading: { value: false },
       scan: state.scan, selected: state.selected, offset: state.offset, items: state.items, total: state.total,
-      extra: state.extra, search: state.search, classification: state.classification, humanFilter: state.humanFilter,
-      apiScan: { value: '/scans/scan-a' }, listScope: () => 'pending', URLSearchParams,
+      extra: state.extra, advanced: state.advanced, search: state.search, classification: state.classification, humanFilter: state.humanFilter,
+      apiScan: { value: '/scans/scan-a' }, exportQuery: {value: {}}, listScope: () => 'pending', URLSearchParams,
       rememberSelectionPosition: state.rememberSelectionPosition,
-      api: async url => {
-        const offset = Number(new URL(`http://test${url}`).searchParams.get('offset'))
+      api: async (url, method, {offset}) => {
+        assert.equal(method, 'POST')
+        assert.equal(url, '/scans/scan-a/symbols/query')
         offsets.push(offset)
         return { total: remaining, offset, result_revision: '2:0:0', items: all.slice(0, remaining).slice(offset, offset + 50) }
       }

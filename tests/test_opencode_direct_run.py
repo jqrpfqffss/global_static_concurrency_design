@@ -99,18 +99,28 @@ def test_first_process_is_run_archive_resume_and_pending_identity(cli, cleanup):
 
 @pytest.mark.parametrize('failure', ['login', 'nonzero', 'timeout', 'invalid'])
 def test_real_run_failure_not_initialization_or_zero_model_calls(cli, failure):
+    from unittest.mock import patch
+    from ecra.review_process import execute
     root, out, cfg, mode, log, review = cli
     mode.write_text(failure)
     if failure == 'timeout':
         cfg['review']['timeout_seconds'] = .3
-    try:
-        review()
-    except ReviewExecutionError:
-        pass  # A shared auth/protocol failure also stops the outer batch.
+    calls = []
+    def observed(argv, **options):
+        calls.append(options['diagnostic'])
+        return execute(argv, **options)
+    with patch('ecra.review.execute', side_effect=observed):
+        try:
+            review()
+        except ReviewExecutionError:
+            pass  # A shared auth/protocol failure also stops the outer batch.
     row, = read_queue(out)
     assert row['state'] == 'TECH_FAILED'
     assert not (out/'review/initialization-error.json').exists()
-    record = row['attempts'][0]
+    record, = calls
+    assert row['attempt_count'] == 1 and 'attempts' not in row
+    assert row['failure_stage'] == 'ANALYZE' and row['error']
+    assert not list((out/'review').glob('*.jsonl'))
     assert record['operation_stage'] == 'run'
     assert record['cli_launch_attempts'] == 1 and record['model_calls'] is None
     assert record['model_requests_observed'] is False

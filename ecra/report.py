@@ -394,7 +394,10 @@ def _generate(out, facts, report, reviews, files):
             if finding.get('symbol_id') in variable_risks:
                 variable = variable_risks[finding['symbol_id']]
                 review_md += [f"- 变量最终分类：{variable['label']}（`{variable['decision']}`）"]
-        if r.get("error"):
+        if r.get('receipt_version') == 2 and r['state'] == 'TECH_FAILED':
+            review_md += [f"- 失败阶段　{r['failure_stage']}", f"- 失败原因　{r['error']}",
+                          f"- 尝试次数　{r['attempt_count']}", "- 当前状态　待重新复核"]
+        elif r.get("error"):
             review_md.append("- " + ('复核执行或校验未完成，请查看原始执行日志。' if is_english_prose(r['error']) else r['error']))
             review_md += [f"- 失败阶段：{r.get('failure_stage', 'unknown')}；错误类型：{r.get('error_type', 'unknown')}",
                           '- 历次尝试：[查看原始归档](../review/queue.json)']

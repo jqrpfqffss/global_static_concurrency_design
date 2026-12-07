@@ -12,6 +12,13 @@ from tempfile import NamedTemporaryFile
 import time
 import uuid
 
+from .review_failure import compact, published_failure, validate_dispatch, validate_failure
+
+
+# Older releases used UTC timestamps with a random suffix. New work is named
+# by the full UUID already committed in the dispatch event.
+WORK_ID = r'(?:\d{8}T\d{12}-[0-9a-f]{8}|[0-9a-f]{32})'
+
 
 def _sync_directory(path):
     if os.name != 'nt':
@@ -54,6 +61,31 @@ def write_receipt(path, row, *, compact=False):
         finally:
             stream.close()
             temp.unlink(missing_ok=True)
+
+
+def write_work_journal(path, row):
+    """The exact temporary name is also owned by this dispatch after a crash."""
+    temp = path.with_suffix('.json.tmp')
+    with temp.open('w', encoding='utf-8', newline='') as stream:
+        json.dump(row, stream, ensure_ascii=False, separators=(',', ':'))
+        stream.flush()
+        os.fsync(stream.fileno())
+    durable_replace(temp, path)
+
+
+def seal_failure_journal(path, row, owner, attempts):
+    from .scan_persistence import _encode
+    intent = dict(finding_id=row['finding_id'], scan_fingerprint=row['scan_fingerprint'],
+                  work_owner=dict(owner, closed=True), attempts=attempts, failure_receipt=row)
+    write_work_journal(path, dict(intent, intent_sha256=_encode(intent)[0]))
+
+
+def _failure_intent(journal):
+    from .scan_persistence import _encode
+    if 'failure_receipt' in journal:
+        if journal.get('intent_sha256') != _encode({k:v for k,v in journal.items() if k != 'intent_sha256'})[0]:
+            raise ValueError('暂存失败收据的内容摘要不一致')
+        return journal['failure_receipt']
 
 
 @lru_cache(maxsize=4)
@@ -213,6 +245,8 @@ def _recover_intents(out, conn, watermark, progress):
 
 def archive_receipt(out, path, row):
     from .scan_persistence import _encode
+    if compact(row):
+        raise ValueError('最小技术失败收据必须通过复核账本提交')
     # The complete replay intent is durable before creating the first object.
     _write_intent(out, path, row)
     archive_review_files(out, row)
@@ -282,6 +316,11 @@ def review_original(folder, files, name, expected):
 def committed_receipt(folder, row):
     from .common import read_json
     from .scan_persistence import _encode
+    if compact(row) and (folder.parent/'scan.db').is_file():
+        from .scan_persistence import snapshot_head
+        with closing(sqlite3.connect((folder.parent/'reviews.db').resolve().as_uri()+'?mode=ro', uri=True)) as conn:
+            conn.execute('PRAGMA trusted_schema=OFF')
+            return published_failure(conn, row, snapshot_head(conn)['watermark'])
     if 'archived_files' in row and 'review_base_sequence' in row:
         hashed, _ = _encode(row)
         path = local_name(folder.parent/'evidence', hashed)
@@ -313,9 +352,276 @@ def _originals(row):
             yield row[key]['source_stdout_file'], row[key]['source_stdout_sha256']
 
 
+def journal_files(path, journal):
+    """Only flat names actually issued by this producer may be removed."""
+    owner = journal['work_owner']
+    stem = path.name.removesuffix('.execution.json')
+    fid = journal['finding_id']
+    request = owner['request']
+    if (not re.fullmatch(re.escape(fid)+r'\.'+WORK_ID, stem)
+            or (re.fullmatch('[0-9a-f]{32}', stem[len(fid)+1:]) and stem != fid+'.'+request)
+            or owner['packet'] != stem+'.input.json' or owner['prompt'] != stem+'.prompt.txt'):
+        raise ValueError('复核工作日志与分发身份不一致')
+    allowed = re.compile(re.escape(stem)+r'(?:\.attempt[0-9]+\.[A-Z_]+)?\.(?:input\.json|failed-input\.json|prompt\.txt|jsonl|stderr\.txt|stdout\.txt)')
+    names = {owner['packet'], owner['prompt'], owner['packet']+'.tmp', path.name+'.tmp'}
+    for record in [journal, *journal.get('attempts', [])[journal.get('attempt_start', 0):]]:
+        for field in ('packet', 'prompt', 'stdout', 'stderr'):
+            name = record.get(field+'_file')
+            if name and allowed.fullmatch(name):
+                names.add(name)
+    return names
+
+
+def _finished_owner(owner):
+    from .lock_owner import abandoned
+    if owner.get('closed') is True:
+        return True
+    # Zero means the writer could not obtain a creation time. It cannot
+    # establish PID reuse for a process which is still alive.
+    return abandoned(dict(owner, creation_filetime=owner.get('creation_filetime') or None))
+
+
+def _covering_failure(conn, journal, watermark):
+    """A superseding failure can retire an abandoned call, never a prior DONE."""
+    from .scan_persistence import _read_event
+    owner = journal['work_owner']
+    fid = journal['finding_id']
+    base = owner['sequence']
+    if type(base) is not int:
+        return
+    terminal = conn.execute("SELECT state,hash,payload FROM ai_events WHERE finding_id=? AND sequence>? "
+                            "AND sequence<=? AND state IN ('DONE','TECH_FAILED') ORDER BY sequence LIMIT 1",
+                            (fid, base, watermark)).fetchone()
+    if not terminal or terminal[0] != 'TECH_FAILED':
+        return
+    row = _read_event(fid, *terminal)
+    if compact(row) and row['scan_fingerprint'] == journal.get('scan_fingerprint'):
+        published_failure(conn, row, watermark)
+        # The abandoned journal must itself belong to a genuine PENDING event.
+        validate_dispatch(conn, dict(row, review_request=owner['request'], review_base_sequence=base))
+        return row
+
+
+def release_failure_work(folder, path, journal, progress, *, legacy_published=False):
+    """Keep the journal until the last unlink succeeds, including on Windows."""
+    try:
+        path = local_name(folder, path.name)
+        if legacy_published and not journal.get('legacy_published'):
+            # A file-only queue has no immutable SQLite events after a later retry.
+            # Attest the checked publication before removing even one work file.
+            from .scan_persistence import _encode
+            sealed = {k: v for k, v in journal.items() if k != 'intent_sha256'}
+            sealed['legacy_published'] = True
+            write_work_journal(path, dict(sealed, intent_sha256=_encode(sealed)[0]))
+        error = None
+        for name in sorted(journal_files(path, journal)):
+            try:
+                local_name(folder, name).unlink(missing_ok=True)
+            except OSError as exc:
+                error = exc
+        if error:
+            raise error
+        path.unlink(missing_ok=True)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        _cleanup_note(progress, journal['finding_id'], exc)
+
+
+def _cleanup_note(progress, fid, exc):
+    try:
+        progress(f'{fid} 工作副本待补偿清理：{str(exc)[:240]}')
+    except OSError:
+        pass  # A full diagnostic volume cannot undo a published event.
+
+
+def release_failed_dispatch(out, row, progress, interrupted=(), conn=None):
+    from .common import read_json
+    from .report_package import sha256
+    from .scan_persistence import snapshot_head
+    folder = out/'review'
+    if conn is not None:
+        release_superseded_exports(out, conn, row, progress)
+    current = row['finding_id']+'.'+row['review_request']+'.execution.json'
+    for name in [current, *(n for n in interrupted if n.endswith('.execution.json'))]:
+        try:
+            path = local_name(folder, name)
+            journal = read_json(path)
+            if name == current:
+                if _failure_intent(journal) != row or journal['work_owner'].get('closed') is not True:
+                    raise ValueError('待清理工作日志与已提交的失败收据不符')
+            elif (conn is None or journal.get('finding_id') != row['finding_id'] or sha256(path) != interrupted[name]
+                  or not _finished_owner(journal['work_owner'])
+                  or _covering_failure(conn, journal, snapshot_head(conn)['watermark']) != row):
+                continue
+            release_failure_work(folder, path, journal, progress, legacy_published=conn is None)
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+            _cleanup_note(progress, row['finding_id'], exc)
+
+
+def retry_published_failures(data, stopping):
+    """Studio startup only retires work already covered by a published failure."""
+    import logging
+    from .common import read_json
+    from .scan_persistence import snapshot_head, validate_review_binding
+    from .scan_store import EvidenceProvider
+    from .storage_activity import DataActivity
+    from .workspace import no_links
+    report = logging.getLogger(__name__).warning
+    try:
+        with DataActivity(data):
+            for out in no_links(data/'scans').glob('*'):
+                if stopping.is_set():
+                    return
+                try:
+                    folder = no_links(out/'review')
+                    paths = [p for p in folder.glob('*.execution.json')
+                             if re.search(r'\.[a-f0-9]{32}\.execution\.json$', p.name)]
+                    if not paths or not no_links(out/'reviews.db').is_file() or not no_links(out/'scan.db').is_file():
+                        continue
+                    validate_review_binding(out, EvidenceProvider(out/'scan.db'))
+                    with closing(sqlite3.connect((out/'reviews.db').resolve().as_uri()+'?mode=ro', uri=True)) as conn:
+                        conn.execute('PRAGMA trusted_schema=OFF')
+                        watermark = snapshot_head(conn).get('watermark')
+                        for path in paths:
+                            if stopping.is_set():
+                                return
+                            try:
+                                journal = read_json(local_name(folder, path.name))
+                                owner = journal.get('work_owner', {})
+                                if watermark is None or not _finished_owner(owner):
+                                    continue
+                                row = _covering_failure(conn, journal, watermark)
+                                intent = _failure_intent(journal)
+                                if row and (intent is None or row == intent):
+                                    release_superseded_exports(out, conn, row, report)
+                                    release_failure_work(folder, path, journal, report)
+                            except FileNotFoundError:
+                                continue  # The active writer completed its own cleanup.
+                            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError) as exc:
+                                _cleanup_note(report, path.name, exc)
+                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+                    _cleanup_note(report, out.name, exc)
+    except (ValueError, OSError) as exc:
+        _cleanup_note(report, '已提交的复核', exc)
+
+
+def legacy_history(folder, old, *, save_to=None):
+    """File-only ledgers need an independent home for a superseded valid answer."""
+    from .common import read_json
+    from .scan_persistence import _encode
+    history = old.get('previous_done_sha256')
+    if save_to is None:
+        entries = read_json(local_name(folder/'history', history+'.json'))
+        if _encode(entries)[0] != history:
+            raise ValueError('历史复核答复摘要不一致')
+        return entries
+    entries = list(old.get('previous_reviews', []))
+    if old.get('state') == 'DONE':
+        entries.append({k: v for k, v in old.items() if k != 'previous_reviews'})
+    if entries:
+        history = _encode(entries)[0]
+        target = local_name(folder/'history', history+'.json')
+        target.parent.mkdir(exist_ok=True)
+        write_receipt(target, entries, compact=True)
+    if history:
+        save_to['previous_done_sha256'] = history
+
+
+def _recover_staged_journals(folder, conn, lookup, ledger, fingerprint, progress):
+    """Recover a complete write left between fsync and the atomic rename."""
+    from .common import read_json
+    from .scan_persistence import review_request
+    for temp in folder.glob('*.execution.json.tmp'):
+        try:
+            temp = local_name(folder, temp.name)
+            path = local_name(folder, temp.name.removesuffix('.tmp'))
+            journal = read_json(temp)
+            fid, owner = journal['finding_id'], journal['work_owner']
+            # Even a sealed temp still belongs to its writer until it exits.
+            if fid not in lookup or journal.get('scan_fingerprint') != fingerprint or not _finished_owner(dict(owner, closed=False)):
+                continue
+            journal_files(path, journal)
+            if conn is not None:
+                if review_request(conn, fid, owner['sequence']) != owner['request']:
+                    continue
+            elif ledger.get(fid, {}).get('review_request') != owner['request']:
+                continue
+            if path.exists():
+                old = read_json(path)
+                if old.get('work_owner', {}).get('request') != owner['request']:
+                    continue
+                if not _failure_intent(journal) or _failure_intent(old):
+                    continue
+            elif set(journal) != {'finding_id', 'scan_fingerprint', 'work_owner'} and not _failure_intent(journal):
+                continue
+            durable_replace(temp, path)
+        except (ValueError, KeyError, TypeError, OSError, AttributeError) as exc:
+            _cleanup_note(progress, temp.name, exc)
+
+
+def recover_failure_work(out, conn, targets, ledger, fingerprint, progress):
+    from .common import read_json
+    from .scan_persistence import commit_review_result, review_head, snapshot_head
+    folder = out/'review'
+    lookup = {f['finding_id']: (i, f.get('static_classification')) for i, f in enumerate(targets)}
+    watermark = snapshot_head(conn).get('watermark') if conn is not None else None
+    initial_watermark, deferred = watermark, []
+    _recover_staged_journals(folder, conn, lookup, ledger, fingerprint, progress)
+    for path in folder.glob('*.execution.json'):
+        try:
+            journal = read_json(local_name(folder, path.name))
+            owner = journal.get('work_owner') or {}
+            fid = journal['finding_id']
+            if (fid not in lookup or journal.get('scan_fingerprint') != fingerprint or not owner
+                    or not _finished_owner(owner)):
+                continue
+            journal_files(path, journal)
+            row = _failure_intent(journal)
+            if row is not None:
+                validate_failure(row)
+                if (row['finding_id'] != fid or row['scan_fingerprint'] != fingerprint
+                        or row['static_classification'] != lookup[fid][1] or row['review_request'] != owner['request']
+                        or row.get('review_base_sequence') != owner.get('sequence')):
+                    raise ValueError('暂存失败收据与变量分发不一致')
+        except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
+            progress(f'保留无法核对的工作日志 {path.name}：{str(exc)[:240]}')
+            continue
+        if conn is not None and watermark is not None:
+            head = review_head(conn, fid, watermark)
+            if row and head and head[0] == owner['sequence']:
+                # A database error propagates. No callback or unlink precedes COMMIT.
+                commit_review_result(conn, lookup[fid][0], row)
+                watermark = snapshot_head(conn)['watermark']
+                ledger[fid] = row
+            try:
+                if _covering_failure(conn, journal, watermark):
+                    release_failure_work(folder, path, journal, progress)
+                elif row is None:
+                    deferred.append(path)
+            except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
+                _cleanup_note(progress, fid, exc)
+        elif row and conn is None:
+            old = ledger.get(fid, {})
+            if old.get('state') == 'PENDING' and old.get('review_request') == owner['request']:
+                write_receipt(local_name(folder, fid+'.result.json'), row)
+                ledger[fid] = row
+                write_receipt(folder/'queue.json', list(ledger.values()))
+            if journal.get('legacy_published') is True or (
+                    ledger.get(fid) == row and read_json(local_name(folder, fid+'.result.json')) == row):
+                release_failure_work(folder, path, journal, progress, legacy_published=True)
+    # A later directory entry may have published the event covering an older
+    # abandoned journal. Finish this recovery without requiring another start.
+    if initial_watermark != watermark:
+        for path in deferred:
+            try:
+                saved = read_json(local_name(folder, path.name))
+                if _finished_owner(saved['work_owner']) and _covering_failure(conn, saved, watermark):
+                    release_failure_work(folder, path, saved, progress)
+            except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
+                _cleanup_note(progress, path.name, exc)
+
+
 def interrupted_files(out, conn, issued, fingerprint, progress):
     """Claim only closed producer journals bound to a real dispatch in this scan."""
-    from .lock_owner import abandoned
     from .report_package import sha256
     from .workspace import no_links
     folder = out/'review'
@@ -329,7 +635,7 @@ def interrupted_files(out, conn, issued, fingerprint, progress):
             fid = journal.get('finding_id')
             if (fid not in issued or journal.get('scan_fingerprint') != fingerprint
                     or type(owner.get('sequence')) is not int or owner['sequence'] >= issued[fid]
-                    or not (owner.get('closed') is True or abandoned(owner))):
+                    or not _finished_owner(owner)):
                 continue
             event = conn.execute("SELECT hash,payload FROM ai_events WHERE finding_id=? AND sequence=? AND state='PENDING'",
                                  (fid, owner['sequence'])).fetchone()
@@ -339,11 +645,17 @@ def interrupted_files(out, conn, issued, fingerprint, progress):
             if not request or request != owner.get('request'):
                 continue
             stem = path.name.removesuffix('.execution.json')
-            if (not re.fullmatch(re.escape(fid)+r'\.\d{8}T\d{12}-[0-9a-f]{8}', stem)
+            if (not re.fullmatch(re.escape(fid)+r'\.'+WORK_ID, stem)
                     or owner.get('packet') != stem+'.input.json' or owner.get('prompt') != stem+'.prompt.txt'):
                 continue
+            if _covering_failure(conn, journal, issued[fid]):
+                continue  # A locked, committed failure must never enter a later DONE archive.
             allowed = re.compile(re.escape(stem)+r'(?:\.attempt[0-9]+\.[A-Z_]+)?\.(?:input\.json|failed-input\.json|prompt\.txt|jsonl|stderr\.txt|stdout\.txt)')
             files = {path.name: hashlib.sha256(raw).hexdigest()}
+            for temp in (owner['packet']+'.tmp', path.name+'.tmp'):
+                source = local_name(folder, temp)
+                if source.is_file():
+                    files[temp] = sha256(source)
             records = [dict(packet_file=owner['packet'], prompt_file=owner['prompt']), journal,
                        *journal.get('attempts', [])[journal.get('attempt_start', 0):]]
             for record in records:
@@ -378,6 +690,8 @@ def review_inventory(out, row):
 
 
 def archive_review_files(out, row):
+    if compact(row):
+        raise ValueError('最小技术失败收据没有可归档的执行原件')
     originals = dict(_originals(row))
     for name, entry in row['archived_files'].items():
         hashed = entry['sha256']
@@ -411,12 +725,12 @@ def duplicate_files(out, row, *, aliases=False, relocated=None):
     files = row['archived_files']
     relocated = relocated or {}
     # Bind the basename to the producer's full per-run identity, including UUID.
-    prefix = re.escape(fid) + r'\.\d{8}T\d{12}-[0-9a-f]{8}'
+    prefix = re.escape(fid) + r'\.' + WORK_ID
     issued = re.compile(prefix + r'(?:\.attempt[0-9]+\.[A-Z_]+)?\.(?:input\.json|failed-input\.json|prompt\.txt|jsonl|stderr\.txt|stdout\.txt)')
     names = {name: hashed for name, hashed in _originals(row)
              if issued.fullmatch(name) and files.get(name, {}).get('sha256') == hashed}
     for name, hashed in row.get('interrupted_files', {}).items():
-        if re.fullmatch(prefix+r'\.execution\.json', name) and files.get(name, {}).get('sha256') == hashed:
+        if re.fullmatch(prefix+r'\.(?:execution\.json(?:\.tmp)?|input\.json\.tmp)', name) and files.get(name, {}).get('sha256') == hashed:
             names[name] = hashed
     for suffix in ('.input.json', '.prompt.txt'):
         name = fid+suffix
@@ -446,7 +760,7 @@ def execution_journal(out, row, relocated=None):
     fid = row['finding_id']
     folder = out/'review'
     relocated = relocated or {}
-    prefix = re.escape(fid) + r'\.\d{8}T\d{12}-[0-9a-f]{8}'
+    prefix = re.escape(fid) + r'\.' + WORK_ID
     packet = row.get('packet_file', '')
     match = re.fullmatch('('+prefix+r')\.(?:failed-)?input\.json', packet)
     if match:
@@ -648,7 +962,7 @@ def reconcile_reviews(root, out, targets, rows, fingerprint, *, progress=print):
     from .common import read_json
     from .review import validate_result_receipt
     from .review_integrity import mark_review_stale, normalize_review_record
-    from .scan_persistence import commit_review_result, review_head, review_request, review_writer, snapshot_head
+    from .scan_persistence import _encode, commit_review_result, review_head, review_request, review_writer, snapshot_head
 
     folder = out/'review'
     folder.mkdir(exist_ok=True)
@@ -660,6 +974,9 @@ def reconcile_reviews(root, out, targets, rows, fingerprint, *, progress=print):
         if watermark is not None:
             _recover_intents(out, conn, watermark, progress)
             retry_cleanup(out, conn, watermark, progress)
+        recover_failure_work(out, conn, targets, ledger, fingerprint, progress)
+        if watermark is not None:
+            watermark = snapshot_head(conn)['watermark']
         verified = []
         for ordinal, finding in enumerate(targets):
             fid = finding['finding_id']
@@ -667,6 +984,17 @@ def reconcile_reviews(root, out, targets, rows, fingerprint, *, progress=print):
             row = normalize_review_record(old)
             cache = folder/(fid+'.result.json')
             head = review_head(conn, fid, watermark) if watermark is not None else None
+            if compact(old):
+                validate_result_receipt(root, folder, old, fid, fingerprint, finding.get('static_classification'))
+                if native:
+                    if not head or head[2] != 'TECH_FAILED' or head[1] != _encode(old)[0]:
+                        raise ValueError('技术失败收据不是当前已提交的事件：'+fid)
+                    published_failure(conn, old, watermark)
+                    release_superseded_exports(out, conn, old, progress)
+                elif read_json(cache) != old:
+                    raise ValueError('技术失败收据与复核队列不一致：'+fid)
+                verified.append(old)
+                continue
             try:
                 receipt = read_json(cache)
             except (OSError, ValueError, TypeError) as exc:
@@ -797,6 +1125,28 @@ def manual_original(out, row, name):
     return None
 
 
+def release_superseded_exports(out, conn, row, progress):
+    from .report_package import sha256
+    from .scan_persistence import _read_event
+    fid = row['finding_id']
+    try:
+        aliases = [local_name(out/'review', fid+suffix) for suffix in ('.input.json', '.prompt.txt')]
+        if not any(path.is_file() for path in aliases):
+            return
+        event = conn.execute("SELECT hash,payload FROM ai_events WHERE finding_id=? AND sequence<? AND state='PENDING' "
+                             "AND json_type(payload,'$.manual_exports')='object' ORDER BY sequence DESC LIMIT 1",
+                             (fid, row['review_base_sequence'])).fetchone()
+        if event:
+            manual = _read_event(fid, 'PENDING', *event)
+            for path in aliases:
+                if path.is_file():
+                    original = manual_original(out, manual, path.name)
+                    if original and original.parent == out/'evidence' and sha256(path) == original.name:
+                        path.unlink()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error) as exc:
+        _cleanup_note(progress, fid, exc)
+
+
 def publish_manual_export(out, row, staged, name):
     """Replace an earlier manual output only after sealing its distinct bytes."""
     from .report_package import sha256
@@ -829,13 +1179,20 @@ def manual_context_path(out, name):
     raise ValueError('未知的手动复核共享材料')
 
 
-def seal_manual_context(out, rows):
+def seal_manual_context(out, rows, *, auto_review=()):
     """A new batch may replace shared navigators still used by manual packets."""
     from .report_package import sha256
     checked = set()
     for row in rows:
         if row.get('state') != 'PENDING':
             continue
+        if row['finding_id'] in auto_review:
+            # These were requested editable exports of an earlier PENDING event.
+            # Preserve their originals independently of the next model outcome.
+            for name, entry in row.get('manual_exports', {}).items():
+                source = manual_original(out, row, name)
+                if source is not None:
+                    archive_object(out, source, entry['sha256'])
         for name, entry in row.get('manual_context', {}).items():
             key = (name, entry['sha256'])
             if key in checked:
@@ -945,6 +1302,13 @@ def validate_event_archives(out, database, *, progress=None, package_files=None)
         conn.execute('PRAGMA trusted_schema=OFF')
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='ai_events' AND type='table'").fetchone():
             return
+        for sequence, fid, state, hashed, raw in conn.execute(
+                "SELECT sequence,finding_id,state,hash,payload FROM ai_events WHERE json_extract(payload,'$.receipt_version')=2"):
+            row = json.loads(raw)
+            if (hashlib.sha256(raw.encode()).hexdigest() != hashed or row.get('finding_id') != fid
+                    or row.get('state') != state):
+                raise ValueError('技术失败事件摘要或身份不一致')
+            validate_dispatch(conn, row, sequence)
         for sequence, finding_id, hashed, raw in conn.execute("SELECT sequence,finding_id,hash,payload FROM ai_events WHERE json_type(payload,'$.archived_files')='object'"):
             if hashlib.sha256(raw.encode()).hexdigest() != hashed:
                 raise ValueError('AI 复核归档事件摘要损坏')

@@ -1,5 +1,7 @@
 # review-failed 故障注入实测
 
+本文记录 2026-10-18 的实测行为。2026-12-07 起，ECRA 在失败事件提交后释放当轮执行原件，重试从静态扫描数据库重新生成输入。[当前失败保留策略与实测结果](opencode-technical-failure-retention.md)
+
 2026-10-18，结论：当前 `py -3.10 run_ecra.py review-failed` 符合预期，无需修改生产复核逻辑。
 
 测试使用独立 Cortex-M3 C 工程，真实 Arm GCC 编译、Clang 扫描，然后以真实 `py -3.10 run_ecra.py ...` 子进程执行命令。额外的 `--project`、`--config` 只用于隔离测试工程。没有 monkeypatch，也没有手改 queue 的状态制造结果。正式工程配置、复核队列、扫描检查点的前后 SHA-256 相同。

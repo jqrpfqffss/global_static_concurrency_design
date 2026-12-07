@@ -90,8 +90,7 @@ def main():
     if not selected:
         raise ValueError(f'No real candidates in state {eligible}')
     def untouched(reviews):
-        return {r['finding_id']: (r['state'], r.get('execution'), r.get('attempts'))
-                for r in reviews if r['finding_id'] not in selected}
+        return {r['finding_id']: r for r in reviews if r['finding_id'] not in selected}
     other_before = untouched(rows)
     binding = EvidenceProvider(out/'scan.db').metadata()
     sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
@@ -317,7 +316,8 @@ def main():
         current = runtime(out)['reviews']
         chosen = [r for r in current if r['finding_id'] in selected]
         result['archived'] = sum(r['state']=='DONE' for r in chosen)
-        result['cli_attempts'] = sum(len(r.get('attempts',[])) for r in chosen)
+        result['cli_attempts'] = sum(r['attempt_count'] if r.get('receipt_version') == 2
+                                     else len(r.get('attempts', [])) for r in chosen)
         result['states'] = {r['finding_id']:r['state'] for r in chosen}
         result['capabilities'] = api('/scans/'+args.scan+'/ai').get('opencode')
         for row in chosen:

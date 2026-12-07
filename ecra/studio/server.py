@@ -103,9 +103,16 @@ def _create_app(data_root, *, token, authority, startup, authorities=None, servi
     import_jobs=ImportJobs(data, preflight=lambda path: _import_preflight(path, data))
     @asynccontextmanager
     async def lifespan(app):
+        import asyncio
+        from threading import Event
+        from ..review_archive import retry_published_failures
+        stopping = Event()
+        recovery = asyncio.create_task(run_in_threadpool(retry_published_failures, data, stopping))
         try:
             yield
         finally:
+            stopping.set()
+            await recovery
             await run_in_threadpool(excel_jobs.close)
             await run_in_threadpool(import_jobs.close)
             await run_in_threadpool(export_jobs.close)

@@ -1,7 +1,7 @@
 """Actual authorized saved scan, supervised review stop/retry, real Chrome.
 
-Uses an explicitly missing model executable: real launch failures, never model
-reasoning or simulated SAFE. Copies the supplied scan; retains every failure.
+Uses a private child process returning an execution failure after launch.
+Copies the supplied scan and checks the committed minimal failure receipts.
 No new native scan, large end-to-end review, second-PC or UAT claim.
 """
 import argparse
@@ -53,7 +53,9 @@ def main():
     static=sha256(scan/'scan.db')
     os.environ.update(ECRA_DATA_ROOT=str(data),LOCALAPPDATA=str(work/'private-user'),XDG_CONFIG_HOME=str(work/'private-user'))
     cfg=yaml.safe_load(args.config.read_text('utf-8'));cfg['analysis']['output']=dict(location='user')
-    cfg['review'].update(enabled=False,command=['ECRA_MISSING_EXECUTABLE_DO_NOT_CONNECT'],workers=2,retries=0)
+    transport=work/'failed_transport.py'
+    transport.write_text('import sys,time\ntime.sleep(0.5)\nsys.exit("fixture execution failed")\n',encoding='utf-8')
+    cfg['review'].update(enabled=False,command=[str(args.python),str(transport)],workers=2,retries=0)
     result=dict(passed=False,scope=__doc__,engine_root=str(TOOL),service_python=str(args.python.resolve()),
         tests=[],screenshots=[],page_errors=[],external_requests=[])
     def save():write_json(work/'acceptance.json',result)
@@ -95,9 +97,10 @@ def main():
         page.get_by_label('归档 '+args.source.name,exact=True).get_by_role('button',name='打开结果',exact=True).click()
         expect(page.locator('.activity')).to_have_count(0,timeout=30000)
         page.get_by_role('link',name='OpenCode 复核',exact=True).click()
-        expect(page.get_by_role('button',name='复核全部疑似与未知',exact=True)).to_be_enabled()
+        expect(page.get_by_role('button',name='重新复核全部',exact=True)).to_be_enabled()
         assert api('/tasks')['items']==[],'Opening review must not start a task'
-        page.get_by_role('button',name='复核全部疑似与未知',exact=True).click()
+        page.get_by_role('button',name='重新复核全部',exact=True).click()
+        page.get_by_role('button',name='确认重新复核',exact=True).click()
         expect(page.get_by_role('button',name='安全停止',exact=True)).to_be_enabled(timeout=30000)
         stopped=api('/tasks')['items'][0]
         page.get_by_role('button',name='安全停止',exact=True).click()
@@ -111,41 +114,40 @@ def main():
         stopped=finished(stopped['id']);assert stopped['state']=='INTERRUPTED',stopped
         assert stopped['progress_kind']=='AI_REVIEW' and 'tu_cache' not in stopped
         result['stopped_task']=stopped
-        expect(page.get_by_role('button',name='重新核对输入并重试复核',exact=True)).to_be_enabled(timeout=30000)
+        expect(page.get_by_role('button',name='继续复核剩余项',exact=True)).to_be_enabled(timeout=30000)
         shot=work/'01-real-review-stop.png';page.screenshot(path=str(shot),full_page=True);result['screenshots'].append(str(shot))
         with page.expect_response(lambda response:response.url.endswith('/retry') and response.request.method=='POST') as submitted:
-            page.get_by_role('button',name='重新核对输入并重试复核',exact=True).click()
+            page.get_by_role('button',name='继续复核剩余项',exact=True).click()
         retry=submitted.value.json();assert retry['id']!=stopped['id']
         retry=finished(retry['id']);assert retry['state']=='COMPLETE',retry
         assert retry['progress_kind']=='AI_REVIEW' and 'tu_cache' not in retry
         queue=runtime(scan)['reviews'];assert len(queue)>0 and all(row['state']=='TECH_FAILED' for row in queue)
         assert retry['memory']['completed_units']==retry['memory']['total_units']==len(queue)
-        expect(page.get_by_role('heading',name='复核执行已结束',exact=True)).to_be_visible(timeout=30000)
         expect(page.locator('.task-detail')).to_contain_text('复核项目已处理（含技术失败）',timeout=30000)
         expect(page.locator('.task-detail')).not_to_contain_text('TU 解析完成')
         page.locator('.task-detail p').filter(has_text='复核项目已处理（含技术失败）').scroll_into_view_if_needed()
         shot=work/'02-real-review-failures-count.png';page.screenshot(path=str(shot),full_page=True);result['screenshots'].append(str(shot))
         result['retry_task']=retry;result['tests'].append('REAL_SUPERVISED_CHROME_STOP_RETRY_INPUT_GATES_AND_EXACT_FAILURE_COUNTS');save()
-        previous={row['finding_id']:len(row['attempts']) for row in queue}
+        previous={row['finding_id']:row['review_request'] for row in queue}
         page.get_by_role('link',name='OpenCode 复核',exact=True).click()
         expect(page.get_by_role('button',name='仅重试技术失败',exact=True)).to_be_enabled(timeout=30000)
         with page.expect_response(lambda response:response.url.endswith('/api/tasks') and response.request.method=='POST') as submitted:
             page.get_by_role('button',name='仅重试技术失败',exact=True).click()
         failed=submitted.value.json();assert failed['mode']=='review-failed'
         failed=finished(failed['id']);assert failed['state']=='COMPLETE',failed
-        queue=runtime(scan)['reviews'];assert all(row['state']=='TECH_FAILED' and len(row['attempts'])>previous[row['finding_id']] for row in queue)
-        result['failed_only_task']=failed;result['tests'].append('REAL_MISSING_EXECUTABLE_TECH_FAILED_RETRY_WITH_HISTORY_NO_SAFE')
+        queue=runtime(scan)['reviews'];assert all(row['state']=='TECH_FAILED' and row['attempt_count']>0
+            and row['review_request']!=previous[row['finding_id']] and 'attempts' not in row for row in queue)
+        result['failed_only_task']=failed;result['tests'].append('EXECUTION_FAILURE_RETRY_WITH_HISTORY')
         page.get_by_role('link',name='OpenCode 复核',exact=True).click()
-        expect(page.get_by_role('heading',name='原始状态与完整收据',exact=True)).to_be_visible()
-        first=page.locator('.history-event').first;first.get_by_text('Packet / 提示词 / 原始响应',exact=True).click()
-        artifact=queue[0]['packet_file'];first.get_by_role('button',name=artifact,exact=True).click()
-        expect(page.get_by_role('heading',name='审计原件',exact=True)).to_be_visible()
-        shot=work/'03-real-packet-archive.png';page.screenshot(path=str(shot),full_page=True);result['screenshots'].append(str(shot))
+        page.locator('.ai-table tbody tr button').first.click()
+        detail=page.locator('.inspector-detail');expect(detail).to_contain_text('待重新复核')
+        expect(detail.get_by_text('Packet / 提示词 / 原始响应',exact=True)).to_have_count(0)
+        shot=work/'03-failure-detail.png';page.screenshot(path=str(shot),full_page=True);result['screenshots'].append(str(shot))
         assert sha256(scan/'scan.db')==static and ReviewStore(scan/'reviews.db',binding).history()==human_before
         archive=work/'review-failures.ecra-report';export_report(scan,archive)
         imported=import_report(archive,work/'offline');restored=work/'offline/scans'/imported['scan_id']
         assert runtime(restored)['reviews']==queue
-        result['tests'].append('REAL_PACKET_UI_FULL_PACKAGE_ROUNDTRIP_STATIC_AND_HUMAN_UNCHANGED')
+        result['tests'].append('MINIMAL_FAILURE_UI_FULL_PACKAGE_ROUNDTRIP_STATIC_AND_HUMAN_UNCHANGED')
         differences=[path for path,value in original.items() if stamps([Path(path)]).get(path)!=value]
         changes=[path for path,value in engine.items() if stamps([Path(path)]).get(path)!=value]
         assert not differences and not changes,(differences,changes)

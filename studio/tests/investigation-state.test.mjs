@@ -1,8 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ReviewDrafts } from '../src/reviewDrafts.ts'
 import { rememberStoredScan, restoreStoredScan } from '../src/storedScan.ts'
 import { createEvidenceNames } from '../src/evidenceNames.ts'
+
+const entries = new Map()
+const storage = { getItem:key=>entries.get(key)??null, setItem:(key,value)=>entries.set(key,value),
+                  removeItem:key=>entries.delete(key) }
+Object.defineProperty(globalThis, 'localStorage', {value:storage, configurable:true})
+Object.defineProperty(globalThis, 'sessionStorage', {value:storage, configurable:true})
+const { ReviewDrafts } = await import('../src/reviewDrafts.ts')
+test.beforeEach(()=>entries.clear())
 
 test('drafts distinguish same-name static objects and scans; committing one keeps others',()=>{
   const drafts=new ReviewDrafts(),note={comment:'check IRQ path',handling:'TO_VERIFY',fingerprint:'f1',heads:'[]'}

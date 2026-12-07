@@ -2,6 +2,7 @@ from tests.review_fixtures import mock_runtime
 """Queue/repair/process regression tests with explicitly synthetic responses."""
 import copy
 import json
+import os
 import subprocess
 import tempfile
 import threading
@@ -38,6 +39,23 @@ class IntegrityTests(unittest.TestCase):
 
     def response(self, value):
         return CompletedProcess([], 0, json.dumps(dict(type='text', part=dict(text=json.dumps(value)))), '')
+
+    @unittest.skipUnless(os.name == 'nt', 'requires Windows file sharing')
+    def test_file_only_failure_releases_locked_log_after_later_done(self):
+        from contextlib import ExitStack
+        with ExitStack() as held:
+            streams = []
+            def fail(argv, *, stdout_path, **kwargs):
+                held.enter_context(stdout_path.open('rb'))
+                streams.append(stdout_path)
+                return CompletedProcess(argv, 1, '', 'execution failed')
+            row, = self.run_review(fail)
+            self.assertEqual(row['state'], 'TECH_FAILED')
+            self.assertTrue(streams[0].exists())
+            done, = self.run_review(lambda *a, **k: self.response(answer_for()), mode='review-failed')
+            self.assertEqual(done['state'], 'DONE')
+        self.run_review(lambda *a, **k: self.fail('already done'), mode='review-failed')
+        self.assertFalse(streams[0].exists())
 
     def test_each_semantic_status_is_done_and_never_selected_by_review_failed(self):
         for status in ('CONFIRMED', 'LIKELY', 'REVIEWED_SAFE', 'FALSE_POSITIVE', 'NEED_MORE_CONTEXT'):
@@ -132,9 +150,9 @@ class IntegrityTests(unittest.TestCase):
                 self.assertNotIn('answer', row)
                 self.assertEqual(row['format_fix_count'], 0)
                 self.assertEqual(len(calls), 1)
-                for stream in ('stdout', 'stderr'):
-                    self.assertTrue((self.out / 'review' / row['execution'][stream + '_file']).is_file())
-                self.assertTrue(row['last_error']['type'])
+                self.assertNotIn('execution', row)
+                self.assertEqual(list((self.out / 'review').glob('F.*')), [self.out/'review/F.result.json'])
+                self.assertTrue(row['error_type'])
                 self.assertTrue(row['last_attempt_time'])
         self.out = self.root / '.launch-failure'
         from ecra.review import ReviewInitializationError
