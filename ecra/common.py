@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from .path_io import filesystem_path
 
 
 # C library pointer-argument effects. A name enters the no-escape contract
@@ -50,9 +51,9 @@ def write_json(path, value, *, indent=2):
     directory = queue_directory(path)
     if directory is not None:
         return append_runtime(directory,runtime(directory,with_reviews=False).get('report',{}),value)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    filesystem_path(path.parent).mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(path.suffix + ".tmp")
-    with temp.open('w', encoding='utf-8') as stream:
+    with filesystem_path(temp).open('w', encoding='utf-8') as stream:
         json.dump(value, stream, ensure_ascii=False, indent=indent,
                   separators=(',', ':') if indent is None else None)
     replace_file(temp, path)
@@ -66,7 +67,7 @@ def replace_file(source, destination):
     """
     for attempt in range(5):
         try:
-            Path(source).replace(destination)
+            filesystem_path(source).replace(filesystem_path(destination))
             return
         except PermissionError as exc:
             if getattr(exc, 'winerror', None) not in {5, 32, 33} or attempt == 4:
@@ -77,10 +78,10 @@ def replace_file(source, destination):
 def publish_directory(source, destination):
     """Move one validated directory into an unused name, preserving the stage on retry."""
     for attempt in range(6):
-        if os.path.lexists(destination):
+        if os.path.lexists(filesystem_path(destination)):
             raise FileExistsError(errno.EEXIST, '发布目标已存在', str(destination))
         try:
-            source.rename(destination)
+            filesystem_path(source).rename(filesystem_path(destination))
             return
         except PermissionError as exc:
             if getattr(exc, 'winerror', None) not in {5, 32, 33} or attempt == 5:
@@ -96,7 +97,7 @@ def read_json(path):
     if artifact(path) is not None:
         return read(path)
     from .shared_json import encoded_stream, read_stream
-    with Path(path).open(encoding='utf-8-sig') as stream:
+    with filesystem_path(path).open(encoding='utf-8-sig') as stream:
         return read_stream(stream) if encoded_stream(stream) else json.load(stream)
 
 

@@ -16,7 +16,7 @@ from .common import publish_directory
 from .human_reviews import ReviewStore
 from .import_staging import import_stage
 from .diff_review import DiffReviewEvidence
-from .path_io import ordinary_path
+from .path_io import filesystem_path, ordinary_path, sqlite_uri
 from .scan_store import EvidenceProvider, connect_readonly, schema_for_version, SUPPORTED_VERSIONS
 from .workspace import control_path, no_links
 from .storage_activity import DataActivity, guarded_operation, scan_data_root
@@ -28,7 +28,7 @@ MAX_PACKAGE_RATIO = 2000
 
 def sha256(path, *, progress=None):
     value = hashlib.sha256()
-    with Path(path).open('rb') as stream:
+    with filesystem_path(path).open('rb') as stream:
         for block in iter(lambda: stream.read(1024*1024), b''):
             value.update(block)
             if progress:
@@ -45,8 +45,8 @@ def _safe_name(name):
 
 
 def snapshot(source, destination, *, check_integrity=True, progress=None):
-    with closing(sqlite3.connect(Path(source).resolve().as_uri()+'?mode=ro', uri=True)) as src, \
-            closing(sqlite3.connect(destination)) as dst:
+    with closing(sqlite3.connect(sqlite_uri(source, 'ro'), uri=True)) as src, \
+            closing(sqlite3.connect(sqlite_uri(destination, 'rwc'), uri=True)) as dst:
         src.execute('PRAGMA trusted_schema=OFF')
         def copied(status, remaining, total):
             if progress:
@@ -66,7 +66,7 @@ def _schema(conn):
 
 def validate_schema(path, sql, version=0, *, check_integrity=True):
     with closing(sqlite3.connect(':memory:')) as expected, \
-            closing(sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro', uri=True)) as actual:
+            closing(sqlite3.connect(sqlite_uri(path, 'ro'), uri=True)) as actual:
         actual.execute('PRAGMA trusted_schema=OFF')
         expected.executescript(sql)
         if _schema(actual) != _schema(expected) or actual.execute('PRAGMA user_version').fetchone()[0] != version:
@@ -84,7 +84,7 @@ def _review_events(path, binding, *, _connection=None):
         except ValueError:
             if known==HUMAN_SCHEMA:
                 raise
-    with (closing(sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro', uri=True)) if _connection is None else nullcontext(_connection)) as conn:
+    with (closing(sqlite3.connect(sqlite_uri(path, 'ro'), uri=True)) if _connection is None else nullcontext(_connection)) as conn:
         conn.execute('PRAGMA trusted_schema=OFF')
         saved = conn.execute('SELECT scan_id,project_id,facts_hash,report_hash FROM binding').fetchall()
         if saved != [tuple(binding[key] for key in ('scan_id', 'project_id', 'facts_hash', 'report_hash'))]:
@@ -101,10 +101,10 @@ def _review_events(path, binding, *, _connection=None):
 def copy_ai_receipts(source, destination, *, _connection=None):
     """Copy validated data only, executing no SQL from an imported schema."""
     with ExitStack() as stack:
-        src=stack.enter_context(closing(sqlite3.connect(Path(source).resolve().as_uri()+'?mode=ro',uri=True)))
+        src=stack.enter_context(closing(sqlite3.connect(sqlite_uri(source, 'ro'),uri=True)))
         dst=_connection
         if dst is None:
-            dst=stack.enter_context(closing(sqlite3.connect(destination)))
+            dst=stack.enter_context(closing(sqlite3.connect(sqlite_uri(destination, 'rwc'), uri=True)))
             stack.enter_context(dst)
         src.execute('PRAGMA trusted_schema=OFF')
         if not src.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_snapshots'").fetchone():
@@ -150,13 +150,13 @@ def copy_ai_receipts(source, destination, *, _connection=None):
 def copy_prior_decisions(source, destination, provider, *, _connection=None):
     """Copy original history and independently verify optional inheritance proof."""
     with ExitStack() as stack:
-        src=stack.enter_context(closing(sqlite3.connect(Path(source).resolve().as_uri()+'?mode=ro',uri=True)))
+        src=stack.enter_context(closing(sqlite3.connect(sqlite_uri(source, 'ro'),uri=True)))
         src.execute('PRAGMA trusted_schema=OFF')
         if not src.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prior_decisions'").fetchone():
             return
         dst=_connection
         if dst is None:
-            dst=stack.enter_context(closing(sqlite3.connect(destination)));stack.enter_context(dst)
+            dst=stack.enter_context(closing(sqlite3.connect(sqlite_uri(destination, 'rwc'), uri=True)));stack.enter_context(dst)
         copy_prior_rows(list(src.execute('SELECT * FROM prior_decisions ORDER BY symbol_id,source_scan')), dst, provider)
 
 
@@ -199,7 +199,7 @@ def validate_objects(directory, manifest, *, max_raw_bytes=128*1024**3, progress
         index_path = no_links(directory/'evidence'/index_hash)
         if sha256(index_path, progress=progress) != index_hash:
             raise ValueError('审计索引摘要损坏')
-        index = json.loads(index_path.read_text(encoding='utf-8'))
+        index = json.loads(filesystem_path(index_path).read_bytes())
         if index.get('version') != 1 or not isinstance(index.get('files'),dict):
             raise ValueError('审计索引版本未知')
         indexed = index['files']
@@ -208,7 +208,7 @@ def validate_objects(directory, manifest, *, max_raw_bytes=128*1024**3, progress
             if (path.is_absolute() or '..' in path.parts or '\\' in name or ':' in name
                     or not isinstance(record,dict) or not OBJECT.fullmatch('evidence/'+str(record.get('sha256','')))):
                 raise ValueError('审计对象引用或相对路径无效')
-            target = directory/'evidence'/record['sha256']
+            target = filesystem_path(no_links(directory/'evidence'/record['sha256']))
             if target.stat().st_size != record.get('size') or sha256(target, progress=progress) != record['sha256']:
                 raise ValueError('审计收据对象缺失或已损坏')
     consumed = 0
@@ -237,7 +237,7 @@ def validate_objects(directory, manifest, *, max_raw_bytes=128*1024**3, progress
                     if name not in {'facts.json','reports/global_static_concurrency.json'}:
                         raise ValueError('未知旧文件被错误标成可重建，拒绝丢弃证据')
                 elif fields.get('disposition')=='OPAQUE_AUDIT_PRESERVED':
-                    target=directory/'evidence'/hashed
+                    target=filesystem_path(no_links(directory/'evidence'/hashed))
                     if not target.is_file() or target.stat().st_size!=size or sha256(target, progress=progress)!=hashed:
                         raise ValueError('旧归档审计原字节缺失或损坏：'+name)
                 else:
@@ -257,7 +257,7 @@ def validate_objects(directory, manifest, *, max_raw_bytes=128*1024**3, progress
             if sha256(target, progress=progress) != fields['raw_object']:
                 raise ValueError('归档源码压缩对象缺失/损坏')
             hashed, size = hashlib.sha256(), 0
-            with gzip.open(target,'rb') as stream:
+            with gzip.open(filesystem_path(target),'rb') as stream:
                 for block in iter(lambda:stream.read(1024*1024),b''):
                     size += len(block); consumed += len(block)
                     if size > fields['size'] or consumed > max_raw_bytes:
@@ -334,7 +334,7 @@ def _export_files(destination, prefix, pending_name, scratch):
 def _publish_export(pending, destination):
     try:
         if os.name == 'nt':
-            os.rename(pending, destination)  # Windows refuses to replace an existing file.
+            os.rename(filesystem_path(pending), filesystem_path(destination))  # Windows refuses to replace an existing file.
         else:
             os.link(pending, destination)
     except FileExistsError as exc:
@@ -401,10 +401,10 @@ def export_report(scan_directory, destination, *, compression='compact', progres
         files = {'scan.db': static, 'reviews.db': review_copy}
         evidence = source/'evidence'
         notify(dict(stage='EVIDENCE', message='校验归档源码与全部证据对象', completed=None, total=None, unit=None))
-        if evidence.exists():
+        if filesystem_path(evidence).exists():
             no_links(evidence)
-            for item in evidence.iterdir():
-                no_links(item)
+            for item in filesystem_path(evidence).iterdir():
+                no_links(ordinary_path(item))
                 name = _safe_name('evidence/' + item.name)
                 if not item.is_file():
                     raise ValueError('归档证据对象损坏')
@@ -430,18 +430,18 @@ def export_report(scan_directory, destination, *, compression='compact', progres
         from .review_archive import package_manual_exports
         package_manual_exports(source, review_copy, stage_file, files, manifest)
         def encode(compact):
-            total=sum(path.stat().st_size for path in files.values()); completed=0
+            total=sum(filesystem_path(path).stat().st_size for path in files.values()); completed=0
             notify(dict(stage='COMPRESS', message='打包并核对完整扫描数据' + ('（省空间模式）' if compact else '（快速模式）'), completed=0, total=total, unit='bytes'))
             records = {}
             with zipfile.ZipFile(archive,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=1,allowZip64=True) as zipped:
                 for name,path in files.items():
                     method=zipfile.ZIP_BZIP2 if compact and name=='scan.db' else zipfile.ZIP_DEFLATED
-                    info=zipfile.ZipInfo.from_file(path,name)
+                    info=zipfile.ZipInfo.from_file(filesystem_path(path),name)
                     expected_size = info.file_size
                     info.compress_type=method
                     info._compresslevel=9 if method==zipfile.ZIP_BZIP2 else 1
                     digest = hashlib.sha256(); size = 0
-                    with path.open('rb') as src, zipped.open(info,'w',force_zip64=True) as dst:
+                    with filesystem_path(path).open('rb') as src, zipped.open(info,'w',force_zip64=True) as dst:
                         for block in iter(lambda:src.read(1024**2),b''):
                             dst.write(block); digest.update(block); size+=len(block); completed+=len(block)
                             notify(dict(completed=completed, total=total, unit='bytes'))
@@ -527,7 +527,7 @@ def import_report(package, data_root, *, max_bytes=128*1024**3, max_entries=1000
                 record = records[member.filename]
                 if not isinstance(record, dict) or record.get('size') != member.file_size:
                     raise ValueError('结果包文件大小不一致')
-                target = no_links(stage/member.filename)
+                target = filesystem_path(no_links(stage/member.filename))
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with zipped.open(member) as src, target.open('xb') as dst:
                     copied = 0
@@ -588,8 +588,8 @@ def import_report(package, data_root, *, max_bytes=128*1024**3, max_entries=1000
                 raise ValueError('扫描ID已存在但完整证据不同；原归档保持不变')
             # Publish immutable objects first. A later failure can leave an
             # unreachable object, never a missing reference or overwritten file.
-            for source in (stage/'evidence').glob('*'):
-                target=no_links(destination/'evidence'/source.name)
+            for source in filesystem_path(stage/'evidence').glob('*'):
+                target=filesystem_path(no_links(destination/'evidence'/source.name))
                 target.parent.mkdir(exist_ok=True)
                 if target.exists():
                     if sha256(target, progress=progress)!=source.name:
@@ -641,7 +641,7 @@ def export_delta(scan_directory, destination, *, progress=None, scratch=None):
     source, destination = no_links(scan_directory), _export_destination(destination)
     provider = EvidenceProvider(source/'scan.db')
     binding = provider.validate(progress=progress)
-    with closing(sqlite3.connect((source/'reviews.db').resolve().as_uri()+'?mode=ro',uri=True)) as conn:
+    with closing(sqlite3.connect(sqlite_uri(source/'reviews.db', 'ro'),uri=True)) as conn:
         conn.execute('BEGIN')
         events = _review_events(source/'reviews.db', binding, _connection=conn)
         prior=[list(r) for r in conn.execute('SELECT * FROM prior_decisions ORDER BY symbol_id,source_scan')]

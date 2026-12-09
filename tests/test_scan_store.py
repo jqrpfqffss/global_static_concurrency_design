@@ -301,6 +301,7 @@ class ScanStoreTests(unittest.TestCase):
                 self.publish()
         self.assertFalse(self.path.exists())
         self.assertEqual(list(self.path.parent.glob('*.pending')), [])
+        self.assertEqual(list(self.path.parent.glob('d*.tmp*')), [])
         self.publish()
         original = self.path.read_bytes()
         with self.assertRaises(FileExistsError):

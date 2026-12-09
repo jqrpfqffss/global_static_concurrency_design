@@ -18,7 +18,19 @@ class WorkingCMakeFullTests(unittest.TestCase):
         config=read_json(case.case.config)
         config['analysis']['git_diff']=dict(enabled=False,include_uncommitted=True)
         write_json(case.case.config,config)
-        descriptor=case.capture()
+        # The second independent, guarded configure can enumerate TUs in another order.
+        from ecra.compilation import ninja_target_rows
+        attempts = set()
+        def reordered_rows(ninja, source, build, target, timeout):
+            rows, rules, command = ninja_target_rows(ninja, source, build, target, timeout)
+            attempts.add(build)
+            if len(attempts) == 2:
+                rows.reverse()
+                rules.reverse()
+            return rows, rules, command
+        with patch('ecra.compilation.ninja_target_rows', side_effect=reordered_rows):
+            descriptor=case.capture()
+        self.assertEqual(len(attempts), 2)
         from ecra.scan_persistence import run_canonical
         output=io.StringIO()
         with contextlib.redirect_stdout(output),patch('ecra.compilation.configure_cmake',

@@ -281,7 +281,8 @@ class ReviewResumeTests(unittest.TestCase):
         initial = runtime(self.out)['reviews']
         driver = Path(__file__).resolve()
         journal = self.case.base/'children.jsonl'
-        for stage in ('before-answer', 'before-validation', 'before-intent-rename', 'before-commit', 'after-commit', 'parallel'):
+        for stage in ('before-answer', 'before-validation', 'before-intent-rename', 'legacy-intent',
+                      'before-commit', 'after-commit', 'parallel', 'empty-intent', 'partial-intent'):
             with self.subTest(stage=stage):
                 append_runtime(self.out, {}, initial)
                 raw = read_json(self.case.config)
@@ -296,11 +297,13 @@ class ReviewResumeTests(unittest.TestCase):
                 self.calls.clear()
                 with self.model():
                     self.assertIn(saved_run(self.case.root, self.case.config, resume=True), (0, 1, 2))
-                self.assertEqual(len(self.calls), 9 if stage in {'before-intent-rename', 'before-commit', 'after-commit', 'parallel'} else 10)
+                self.assertEqual(len(self.calls), 9 if stage in {'before-intent-rename', 'legacy-intent', 'before-commit', 'after-commit', 'parallel'} else 10)
                 self.assertEqual(len(set(self.calls)), len(self.calls))
                 self.assertFalse(list((self.out/'review').glob('*.execution.json')), stage)
                 self.assertFalse(list((self.out/'review').glob('*.attempt*.jsonl')), stage)
                 self.assertFalse(list((self.out/'.ecra-receipt-writes').glob('*.part')), stage)
+                if stage not in {'empty-intent', 'partial-intent'}:
+                    self.assertFalse(list((self.out/'r').glob('*.tmp')), stage)
 
     @unittest.skipUnless(os.name == 'nt', 'Windows process tree ownership')
     def test_safe_stop_ends_only_its_owned_opencode_tree_and_preserves_transcript(self):
@@ -419,14 +422,35 @@ def crash_driver(stage, config, journal):
         if stage in {'after-commit', 'parallel'}:
             os._exit(42)
 
-    from ecra.review_archive import durable_replace
+    from ecra.review_archive import durable_replace, new_stage
+    from contextlib import contextmanager
+
+    @contextmanager
+    def interrupted_buffer(folder, digest):
+        with new_stage(folder, digest) as (path, stream):
+            if folder.name == 'r' and stage in {'empty-intent', 'partial-intent'}:
+                if stage == 'partial-intent':
+                    stream.write(b'{"'); stream.flush()
+                os._exit(42)
+            yield path, stream
 
     def publish(source, target):
-        if stage == 'before-intent-rename' and source.parent.name == '.ecra-receipt-writes':
-            os._exit(42)
+        if source.parent.name == 'r':
+            if stage == 'legacy-intent':
+                import uuid
+                from ecra.lock_owner import process_identity
+                from ecra.report_package import sha256
+                folder = source.parent.parent/'.ecra-receipt-writes'
+                folder.mkdir(exist_ok=True)
+                name = f'{sha256(source)}.{os.getpid()}.{process_identity(os.getpid()) or 0}.{uuid.uuid4().hex}.part'
+                durable_replace(source, folder/name)
+                os._exit(42)
+            if stage == 'before-intent-rename':
+                os._exit(42)
         durable_replace(source, target)
 
-    with (mock_runtime(['synthetic-review-transport']), patch('ecra.review_archive.durable_replace', side_effect=publish),
+    with (mock_runtime(['synthetic-review-transport']), patch('ecra.review_archive.new_stage', interrupted_buffer),
+          patch('ecra.review_archive.durable_replace', side_effect=publish),
           patch('ecra.review.execute', side_effect=invoke), patch('ecra.review.parse_answer', side_effect=validate),
           patch('ecra.scan_persistence.commit_review_result', side_effect=commit)):
         saved_run(root, config)

@@ -201,22 +201,28 @@ def driver_index(args):
     return int(Path(args[0]).stem.lower() in {'ccache', 'sccache'})
 
 
+def compile_entry(row, api, generator):
+    """Read the original argv, including response files, before any Clang adaptation."""
+    from .compilation import expand_response, split_command
+    if not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k] for k in ('directory', 'file')):
+        raise ValueError('CMake 编译数据库条目无效')
+    directory = api.build_path(row['directory'])
+    source = resolved_path(directory/row['file'])
+    output_dir = api.build if generator == 'MinGW Makefiles' else directory
+    output = api.build_path(output_dir/row['output']) if row.get('output') else None
+    original = row.get('arguments') or split_command(row.get('command', ''))
+    if not original or not all(isinstance(arg, str) for arg in original):
+        raise ValueError(f'CMake 编译命令无效: {source}')
+    return source, directory, output, expand_response(original, directory, consumed_inputs=api.consumed)
+
+
 def scope_identity(rows, api, *, generator, targeted):
     """Compare commands as a multiset, retaining object and variant identity."""
-    from .compilation import expand_response, source_language, split_command
+    from .compilation import source_language
 
     identities = Counter()
     for row in rows:
-        if not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k] for k in ('directory', 'file')):
-            raise ValueError('CMake 编译数据库条目无效')
-        directory = api.build_path(row['directory'])
-        source = resolved_path(directory/row['file'])
-        output_dir = api.build if generator == 'MinGW Makefiles' else directory
-        row_output = api.build_path(output_dir/row['output']) if row.get('output') else None
-        original = row.get('arguments') or split_command(row.get('command', ''))
-        if not original or not all(isinstance(arg, str) for arg in original):
-            raise ValueError(f'CMake 编译命令无效: {source}')
-        args = expand_response(original, directory, consumed_inputs=api.consumed)
+        source, directory, row_output, args = compile_entry(row, api, generator)
         if not args or len(args) <= driver_index(args) or '-c' not in args or source_language(source, args) is None:
             raise ValueError('编译数据库包含暂不支持的编译命令格式')
         output_arg = args.index('-o')+1 if '-o' in args else len(args)

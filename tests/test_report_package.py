@@ -107,7 +107,8 @@ def test_new_import_recovers_from_real_windows_directory_lock(explicit_export, m
 
     def observe_native_rename(path, destination):
         nonlocal handle
-        if destination != target:
+        from ecra.path_io import ordinary_path
+        if ordinary_path(destination) != target:
             return original_rename(path, destination)
         attempts.append(path)
         try:

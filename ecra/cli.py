@@ -345,6 +345,8 @@ def run(root, config_path=None, no_review=False, doctor_only=False, review_safe_
         previous_ids = set()
         from .scan_persistence import is_canonical, previous_finding_ids
         if is_canonical(out):
+            from .publication_probe import probe_publication
+            probe_publication(out)
             if out.parent==Path(workspace.workspace_root)/'scans':
                 from .storage_policy import snapshot as storage_snapshot
                 from .storage_compaction import ScanStorage
@@ -553,6 +555,8 @@ def run(root, config_path=None, no_review=False, doctor_only=False, review_safe_
             progress(f"依赖快照 {i+1}/{len(units)}: {unit['source_file']}")
             snapshot_inputs.discover(unit, inputs, signature)
         snapshot_inputs.seal()
+        from .build_target_checkpoint import bind_compiler_inputs
+        bind_compiler_inputs(compilation, snapshot_inputs)
         from .workspace import validate_analysis_inputs
         validate_analysis_inputs(root, cfg['analysis'], snapshot_inputs.before,
                                  config_file=config_file, compilation=compilation)
@@ -928,7 +932,8 @@ def run(root, config_path=None, no_review=False, doctor_only=False, review_safe_
             diagnostics.snapshot_status = snapshot_inputs.status
         diagnostics.reserve = None
         diagnostics.failure(exc)
-        run_info.update(state="FAILED", exit_code=3, error=f"{type(exc).__name__}: {exc}")
+        from .path_io import failure_message
+        run_info.update(state="FAILED", exit_code=3, error=failure_message(exc))
         doctor.update(ready_for_scan=False, error=run_info["error"])
         if doctor_only and cfg['analysis'].get('cmake'):
             from .portable import read_cache

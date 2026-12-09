@@ -13,6 +13,7 @@ import traceback
 import tracemalloc
 
 from .common import write_json
+from .path_io import filesystem_path
 from .emergency_memory import CommitReserve, python_reserve
 
 ACTIVE = ContextVar('ecra_scan_diagnostics', default=None)
@@ -116,7 +117,7 @@ def start_stage(name, operation=None):
 class ScanDiagnostics:
     def __init__(self, folder, progress=None):
         self.folder = Path(folder)
-        self.folder.mkdir(parents=True, exist_ok=True)
+        filesystem_path(self.folder).mkdir(parents=True, exist_ok=True)
         self.progress = progress or (lambda _: None)
         self.current = None
         self.stages = []
@@ -226,12 +227,14 @@ class ScanDiagnostics:
                     memory=measured, peak_memory=self.peaks, snapshot_status=self.snapshot_status,
                     analysis_valid=False)
         control = getattr(exc, 'resource_control', None)
+        if hasattr(exc, 'publication_io'):
+            info['publication_io'] = exc.publication_io
         if isinstance(exc, KeyboardInterrupt) and (self.resource_control or {}).get('status') == 'CANCELLED':
             control = self.resource_control
         if control is not None:
             info['resource_control'] = control
         try:
-            with (self.folder / 'exception.log').open('w', encoding='utf-8') as stream:
+            with filesystem_path(self.folder / 'exception.log').open('w', encoding='utf-8') as stream:
                 stream.write(json.dumps(info, ensure_ascii=False, indent=2)+'\n')
                 traceback.print_exception(type(exc), exc, exc.__traceback__, file=stream)
         except (OSError, MemoryError) as error:

@@ -79,6 +79,8 @@ def run_preflight(config, data, folder, progress=print, *, _compiler_view=None):
             else:
                 ws = formal_workspace(root, analysis)
         ws = replace(ws.initialize(), results_root=str(folder), snapshots_root=str(folder/'snapshots'))
+        from ..publication_probe import probe_publication
+        probe_publication(data/'scans'/('0' * 32))
         ws.bind(cfg['analysis'])
         if _compiler_view is not None:
             frozen=ScanFiles(_compiler_view,root,cfg)
@@ -117,9 +119,10 @@ def run_preflight(config, data, folder, progress=print, *, _compiler_view=None):
             tools.append(dict(field='analysis.git_diff / Git', path=str(path), version=status['version'],
                               sha256=sha256(path), available=True))
         if options['enabled']:
-            from ..git_diff import pin, prepare_current
+            from ..git_diff import pin, prepare_current, probe_baseline
             from .opencode_recovery import recover_review_tree
             fixed = pin(root, cfg)
+            probe_baseline(ws, fixed, options['cache_enabled'])
             fixed['profile_config_path'] = str(config)
             config = Path(fixed['config_path'])
             from ..input_snapshot import file_record
@@ -193,6 +196,8 @@ def run_preflight(config, data, folder, progress=print, *, _compiler_view=None):
             diagnostics.completed_units = i+1
             progress('编译输入检查 '+str(i+1)+'/'+str(len(units))+': '+unit['source_file'])
         snapshot.seal()
+        from ..build_target_checkpoint import bind_compiler_inputs
+        bind_compiler_inputs(compilation, snapshot)
         validate_analysis_inputs(root, cfg['analysis'], snapshot.before, config_file=config, compilation=compilation)
         diagnostics.snapshot_status = snapshot.status
         if engine_digest() != engine or sha256(config) != (fixed['config_sha256'] if fixed else result['config_sha256']):
@@ -226,8 +231,9 @@ def run_preflight(config, data, folder, progress=print, *, _compiler_view=None):
         selection = result.get('target_selection')
         if selection and not selection.get('reason'):
             selection['reason'] = str(exc)
+        from ..path_io import failure_message
         result.update(passed=False, state='INTERRUPTED' if isinstance(exc, KeyboardInterrupt) else 'PRECHECK_FAILED',
-                      error=f'{type(exc).__name__}: {exc}',
+                      error=failure_message(exc),
                       repair='请按具体字段/工具路径修正配置，重新保存并检查；上一有效结果和人工记录保留。')
         diagnostics.failure(exc)
         raise

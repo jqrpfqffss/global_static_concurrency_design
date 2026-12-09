@@ -119,6 +119,36 @@ def append_cmake(root, text):
         stream.write(text)
 
 
+@pytest.mark.skipif(not shutil.which('ninja'), reason='requires actual Ninja')
+def test_studio_diff_checkpoints_follow_the_two_pinned_builds(firmware):
+    from ecra.build_target_checkpoint import task_selection
+    from ecra.scan_persistence import run_canonical
+    from ecra.scan_store import EvidenceProvider
+    from ecra.studio.preflight import run_preflight
+    root, cfg = firmware
+    subprocess.run(['git', 'branch', 'checkpoint-base'], cwd=root, check=True)
+    project = root/'CMakeLists.txt'
+    project.write_text(project.read_text().replace('app_elf', 'next_elf'))
+    subprocess.run(['git', '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+                    'commit', '-qam', 'new logical target'], cwd=root, check=True)
+    cfg['analysis']['git_diff'] = dict(enabled=True, base_ref='checkpoint-base', verify_against_full=True)
+    data = Path(cfg['analysis']['output']['custom_dir'])
+    folder = data/'work/tasks/diff'
+    config = folder/'semantics.yaml'
+    write_json(config, cfg)
+    with task_selection(folder):
+        check = run_preflight(config, data, folder/'preflight', lambda _: None)
+        assert check['passed'] and check['target'] == 'next_elf'
+        code = run_canonical(root, config, no_review=True, scan_id='checkpoint-diff', _git_pin=check['git'])
+        assert code in (0, 1, 2)
+    records = read_json(folder/'cmake-target-checkpoint.json')['records']
+    assert records['baseline']['selection']['effective_target'] == 'app_elf'
+    assert records['current']['selection']['effective_target'] == 'next_elf'
+    assert records['baseline']['build'] != records['current']['build']
+    report = EvidenceProvider(data/'scans/checkpoint-diff/scan.db').load('report')
+    assert report['git_diff']['full_verification']['state'] == 'PASSED'
+
+
 @pytest.mark.skipif(not shutil.which('ninja') or not shutil.which('arm-none-eabi-g++'), reason='requires ARM C++')
 def test_direct_cpp_executable(firmware):
     root, cfg = firmware

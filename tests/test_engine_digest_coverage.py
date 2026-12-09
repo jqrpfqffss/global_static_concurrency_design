@@ -2,6 +2,7 @@ from tests.review_fixtures import mock_runtime
 """A classifier change must invalidate a saved scan before review resumes."""
 
 import json
+import hashlib
 from pathlib import Path
 from subprocess import CompletedProcess
 import tempfile
@@ -16,14 +17,22 @@ from ecra.workflow import engine_digest, REVIEW_REPORT_MODULES
 class EngineDigestCoverageTests(unittest.TestCase):
     def test_selection_upgrade_preserves_only_exact_full_scan_predecessors(self):
         files = workflow._engine_files()
+        release = workflow._DIRECT_SELECTION_PREDECESSORS
+        package = Path(workflow.__file__).parent
+        local = {name: (hashlib.sha256((package/name).read_bytes().replace(b'\r\n', b'\n')).hexdigest(), *row[1:])
+                 for name, row in release.items()}
         for index in (1,2):
-            prior = dict(files, **{name: row[index] for name,row in workflow._DIRECT_SELECTION_PREDECESSORS.items()})
+            prior = dict(files, **{name: row[index] for name,row in release.items()})
             with patch.object(workflow, '_engine_files', return_value=prior):
                 expected = engine_digest()
-            self.assertTrue(workflow.matches_static_engine(expected))
-            changed = dict(files, **{'analysis.py':'different-risk-classifier'})
-            with patch.object(workflow, '_engine_files', return_value=changed):
-                self.assertFalse(workflow.matches_static_engine(expected))
+            # A later CLI/build change is outside the certified selection release.
+            self.assertEqual(workflow.matches_static_engine(expected), local == release)
+            # Exercise the exact-byte positive and negative gates on any checkout.
+            with patch.object(workflow, '_DIRECT_SELECTION_PREDECESSORS', local):
+                self.assertTrue(workflow.matches_static_engine(expected))
+                changed = dict(files, **{'analysis.py':'different-risk-classifier'})
+                with patch.object(workflow, '_engine_files', return_value=changed):
+                    self.assertFalse(workflow.matches_static_engine(expected))
         self.assertNotEqual(expected, engine_digest(), 'new TU caches still require the additive declaration evidence')
 
     def test_review_publication_upgrade_accepts_only_matching_static_bytes(self):

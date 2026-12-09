@@ -76,11 +76,14 @@ class FileAPI:
         data = self.object('cmakeFiles', 1)
         self.check_paths(data)
         paths = []
+        self.configure_inputs = set()
         for row in data['inputs']:
             path = resolved_path(self.root/row['path'])
             if row.get('isGenerated') and not path.is_relative_to(self.build):
                 raise ValueError(f'CMake 生成输入越界: {path}')
             paths.append(path)
+            if not row.get('isGenerated'):
+                self.configure_inputs.add(path)
             read_consumed_text(path, self.consumed, errors='replace')
         if not paths:
             raise ValueError('缺少 CMake 配置输入')

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -12,6 +13,9 @@ def main():
     parser.add_argument('--bundle', type=Path, required=True)
     parser.add_argument('--work', type=Path, required=True, help='必须不存在的新目录；建议含中文及空格')
     parser.add_argument('--check-working-inputs', action='store_true')
+    parser.add_argument('--isolated-data', action='store_true', help='在本安装的 workspace/data-roots 中创建独立的验收数据根')
+    parser.add_argument('--check-publication-cache', action='store_true',
+                        help='用版本内固定编译数据库单独验证基准缓存首次发布和复用')
     args = parser.parse_args()
     bundle, root = args.bundle.resolve(), args.work.resolve()
     if root.exists() or root.is_relative_to(bundle):
@@ -40,6 +44,14 @@ def main():
     logs.mkdir(parents=True, exist_ok=False)
     root.mkdir()
     data = bundle/'workspace'
+    output_policy = dict(location='tool')
+    if args.isolated_data:
+        from ecra.path_io import filesystem_path, ordinary_path
+        from ecra.workspace import managed_path
+        parent = filesystem_path(managed_path(data/'data-roots'))
+        parent.mkdir(parents=True, exist_ok=True)
+        data = ordinary_path(tempfile.mkdtemp(dir=parent, prefix='verify-'))
+        output_policy = dict(location='custom', custom_dir=str(data))
     (root/'.gitignore').write_text('build/\n.ecra*/\n', encoding='utf-8')
     (root/'app.c').write_text('volatile unsigned g;\nstatic unsigned unrelated;\n'
         'void Task(void){g=1;}\nvoid Other(void){unrelated=1;}\n'
@@ -57,7 +69,7 @@ def main():
             raise RuntimeError(p.stdout+p.stderr)
         return p.stdout.strip()
     command(git, 'init')
-    if args.check_working_inputs:
+    if args.check_working_inputs or args.check_publication_cache:
         write_json(root/'compile_commands.json', [dict(directory='.', file='app.c',
             arguments=[compiler, '-mcpu=cortex-m7', '-mthumb', '-ffreestanding', '-c', 'app.c'])])
     command(git, 'add', '.')
@@ -66,7 +78,7 @@ def main():
     cfg = dict(version=1, project=dict(root=str(root), chip='STM32H743XI', core='Cortex-M7',
                                      native_word_bits=32, nvic_priority_bits=4),
         analysis=dict(compile_database='auto', include_dirs=[], exclude_dirs=[], exclude_files=[],
-            output=dict(location='tool'),
+            output=output_policy,
             auto_system_includes=True, build_closure_only=True, extraction_workers=1,
             cmake=dict(build_dir='build/ecra', generator='Ninja', target='firmware.elf', build=True,
                        args=['-DCMAKE_NINJA_FORCE_RESPONSE_FILE=ON']),
@@ -112,7 +124,8 @@ def main():
         if mode == 'diff':
             selected = set(delta['selected_symbol_ids'])
             pin = delta['pin']
-            record.update(base_sha=pin['base_sha'], head_sha=pin['head_sha'], selected=sorted(selected))
+            record.update(base_sha=pin['base_sha'], head_sha=pin['head_sha'], selected=sorted(selected),
+                          base_scan=pin['base_scan_path'], base_facts_sha256=pin['base_facts_sha256'])
             if (pin['base_sha'] != base or pin['head_sha'] != command(git, 'rev-parse', 'HEAD')
                     or selected != {'c:@g'} or (out/'diff_index.html').exists()):
                 raise RuntimeError('Portable 差异范围或报告文件不符合要求')
@@ -139,9 +152,25 @@ def main():
     scan('diff-first', 'diff')
     scan('diff-cached', 'diff')
     first, repeated = result['runs'][1:3]
-    for field in ('base_sha', 'head_sha', 'selected', 'accesses', 'classifications', 'fallback_level', 'exit_code'):
-        if first[field] != repeated[field]:
-            raise RuntimeError(f'重复差异结果不一致：{field}')
+    def compare(first, repeated, fields):
+        for field in fields:
+            if first[field] != repeated[field]:
+                raise RuntimeError(f'重复差异结果不一致：{field}')
+    semantics = ('base_sha', 'head_sha', 'selected', 'accesses', 'classifications', 'fallback_level', 'exit_code')
+    compare(first, repeated, semantics)
+    if args.check_publication_cache:
+        # A CMake regeneration may legitimately change tracked generator
+        # outputs. Exercise an unconditional cache hit with fixed build inputs.
+        cmake = cfg['analysis'].pop('cmake')
+        cfg['analysis']['compile_database'] = 'compile_commands.json'
+        write_json(config, cfg)
+        scan('fixed-first', 'diff')
+        scan('fixed-repeat', 'diff')
+        cold, warm = result['runs'][-2:]
+        if cold['baseline_summary_cache']['hit'] or not warm['baseline_summary_cache']['hit']:
+            raise RuntimeError('固定编译数据库的基准缓存首次发布或再次复用与预期不符')
+        compare(cold, warm, semantics + ('base_scan', 'base_facts_sha256'))
+        cfg['analysis'].update(cmake=cmake, compile_database='auto')
     if args.check_working_inputs:
         p.write_bytes(p.read_bytes().replace(b'g++;', b'g+=2;', 1))
         command(git, 'add', 'app.c')

@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .common import digest, read_json, relative, write_json
+from .path_io import filesystem_path, ordinary_path
 from .config import load_config
 from .html_report import REVIEW_PAGE, category, review_records
 from .report import generate
@@ -22,7 +23,7 @@ def file_digest(path):
     if mapped is not None:
         path = mapped[0]
     h = hashlib.sha256()
-    with Path(path).open('rb') as stream:
+    with filesystem_path(path).open('rb') as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b''):
             h.update(block)
     return h.hexdigest()
@@ -137,6 +138,16 @@ _STORAGE_ENGINE_PREDECESSORS = {
         'e730bce988e5d041b1f1c6cf287b15f64f5532470776b9953551ecd515da1c65',
 }
 
+# Exact pre/post publication-only trees (installed bytes, LF and CRLF).
+# Keep TU and baseline keys for these builds; any other static edit hashes normally.
+_PATH_PUBLICATION_ENGINES = {
+    '321711c1d3e4c6f15aa36c479fe2093d7a623c5777302f0fe031cb7a16d68e79':
+        'bfbc05458bd641530b5d87be398add4605d28b8e361bcbeff72fa212b74e434d',
+    'f1250c9bfe64886395b509857305a6521ee543410e57f7410abaaf1322316260':
+        'a92573c8bf767e0bdad7d2ccadfa9a86d25badb2f24819777d23e65178b9349c',
+    '8d9724f33c7c81c58083c8e05933b3b4753d51baffbf2b70bbba3410825825d7':
+        'a6169f057382c1b55eee60b19682c3fefe4323387600ecc07a7092219150afd4',
+}
 
 def engine_digest():
     files = _engine_files()
@@ -147,6 +158,7 @@ def engine_digest():
         if name in files and hashlib.sha256((package/name).read_bytes().replace(b'\r\n', b'\n')).hexdigest() == after:
             files[name] = before
     hashed = digest(files)
+    hashed = _PATH_PUBLICATION_ENGINES.get(hashed, hashed)
     return _STORAGE_ENGINE_PREDECESSORS.get(hashed, hashed)
 
 
@@ -506,8 +518,8 @@ def _verify_saved_closure(root,out,cfg,state,manifest,config_file,capsule,*,file
     tool_root = Path(__file__).resolve().parent.parent
     env = os.environ.copy()
     env['PYTHONPATH'] = str(tool_root) + os.pathsep + env.get('PYTHONPATH', '')
-    with tempfile.TemporaryDirectory(prefix='verify-inputs-', dir=out) as temp:
-        work = Path(temp)/'workers'
+    with tempfile.TemporaryDirectory(prefix='.v', dir=filesystem_path(out.parent)) as temp:
+        work = ordinary_path(temp)/'workers'
         work.mkdir()
         try:
             frozen={} if file_view is None else dict(compiler_view={key:file_view.identity[key] for key in ('file','sha256')})
@@ -528,7 +540,8 @@ def _verify_saved_closure(root,out,cfg,state,manifest,config_file,capsule,*,file
             # Preserve worker diagnostics when a subprocess fails. Never turn
             # a failed verification into an apparently current checkpoint.
             try:
-                shutil.copytree(Path(temp)/'diagnostics', out/'diagnostics/resume-input-error', dirs_exist_ok=True)
+                shutil.copytree(Path(temp)/'diagnostics', filesystem_path(out/'diagnostics/resume-input-error'),
+                                dirs_exist_ok=True)
             except (OSError, MemoryError):
                 pass
             raise

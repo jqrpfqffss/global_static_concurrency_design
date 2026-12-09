@@ -193,7 +193,8 @@ class NativeDiffSummaryCacheTests(unittest.TestCase):
 
     def test_interrupted_baseline_reuses_verified_tu_cache_in_new_authority(self):
         with patch('ecra.cli.merge',side_effect=RuntimeError('EXPLICIT_BASELINE_STOP_BEFORE_MERGE')):
-            self.scan('interrupted-baseline',success=False)
+            failed = self.scan('interrupted-baseline',success=False)
+        self.assertIn('EXPLICIT_BASELINE_STOP_BEFORE_MERGE', read_json(failed/'result_validity.json')['error'])
         old=next(p for p in self.diff_root.glob('artifacts/base-*') if (p/'run.json').is_file())
         original={p.relative_to(old).as_posix():sha256(p) for p in old.rglob('*') if p.is_file()}
         self.assertFalse((old/'scan.db').exists())
@@ -201,10 +202,54 @@ class NativeDiffSummaryCacheTests(unittest.TestCase):
         self.assertEqual(len(list(cache.glob('*.facts'))),2)
         recovered=self.scan('recovered-baseline');report=read_json(recovered/'reports/global_static_concurrency.json')
         index=read_json(old.with_name(old.name+'.latest.json'));new=old.with_name(index['directory'])
-        self.assertNotEqual(old,new);EvidenceProvider(new/'scan.db').validate(deep=True)
+        self.assertEqual(new.name, old.name+'-2');EvidenceProvider(new/'scan.db').validate(deep=True)
         self.assertEqual(read_json(new/'diagnostics/tu_cache.json'),dict(hits=2,extracted=0,corrupt=0,total=2))
         self.assertEqual(original,{p.relative_to(old).as_posix():sha256(p) for p in old.rglob('*') if p.is_file()})
         self.assertEqual(report['git_diff']['pin']['base_facts_sha256'],sha256(new/'scan.db'))
+
+    def test_uuid_latest_reopens_and_hits_without_probing_or_replacing_old_baseline(self):
+        import shutil
+        from ecra.publication_probe import probe_publication
+        first = self.scan('first')
+        index = next(self.diff_root.glob('artifacts/base-*.latest.json'))
+        saved = read_json(index)
+        self.assertRegex(saved['directory'], r'^base-[0-9a-f]{20}$')
+        old = index.parent/saved['directory']
+        legacy = old.with_name(old.name+'-'+'f'*32)
+        shutil.copytree(old, legacy)
+        write_json(index, dict(saved, directory=legacy.name))
+        with patch('ecra.publication_probe.probe_publication', wraps=probe_publication) as probes:
+            second = self.scan('reopen-old-index')
+        self.assertEqual([call.args[0] for call in probes.call_args_list], [second])
+        report = read_json(second/'reports/global_static_concurrency.json')
+        self.assertTrue(report['git_diff']['baseline_summary_cache']['hit'])
+        self.assertEqual(Path(report['git_diff']['pin']['base_scan_path']), legacy)
+        self.assertEqual(sha256(legacy/'scan.db'), sha256(old/'scan.db'))
+        self.assertEqual(read_json(first/'manifest.json')['state'], 'STATIC_VALIDATED')
+
+    def test_preflight_exercises_real_baseline_volume_before_build(self):
+        from ecra.studio.preflight import run_preflight
+        from ecra.review_archive import _move
+        folder = self.data/'work/preflight'
+        artifacts = self.diff_root/'artifacts'
+
+        def denied(src, dst, **kwargs):
+            if artifacts.name in dst.parts and dst.parent.parent.name.startswith('.p'):
+                raise PermissionError(13, 'probe fault')
+            return _move(src, dst, **kwargs)
+
+        with patch('ecra.review_archive._move', denied), patch('ecra.compilation.prepare') as build:
+            with self.assertRaisesRegex(PermissionError, 'probe fault'):
+                run_preflight(self.config, self.data, folder, lambda _: None)
+        build.assert_not_called()
+        detail = read_json(folder/'diagnostics/exception.json')['publication_io']
+        self.assertEqual(detail['operation'], '原子发布对象')
+        self.assertEqual(detail['errno'], 13)
+        for field in ('source', 'target'):
+            self.assertEqual(len(detail[field]), detail[field+'_length'])
+        self.assertIn('Traceback', (folder/'diagnostics/exception.log').read_text('utf-8'))
+        self.assertFalse(any(artifacts.glob('base-*')))
+        self.assertFalse(any(artifacts.glob('.p*')))
 
     def test_failed_regeneration_never_replaces_locator_or_old_baseline(self):
         first=self.scan('first');index=next(self.diff_root.glob('artifacts/base-*.latest.json'))

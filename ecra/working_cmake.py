@@ -166,16 +166,6 @@ def audit_trace(executor, compilation, source):
     return dict(files=sorted(files),directories=sorted(directories))
 
 
-def _signature(units, root):
-    from .git_diff import build_arguments
-    rows = []
-    for unit in units:
-        source = no_links(unit['source']); build = no_links(unit['ecra_build_root'])
-        name = '<构建>/'+source.relative_to(build).as_posix() if source.is_relative_to(build) else str(source)
-        rows.append([name,build_arguments(unit,root)])
-    return digest(rows)
-
-
 def prepare(root, config, cfg, workspace, folder, progress, diagnostics, watch):
     """Return a real prepared build and the already fixed original Git tree."""
     from .working_snapshot import capture, validate
@@ -235,6 +225,7 @@ def prepare(root, config, cfg, workspace, folder, progress, diagnostics, watch):
         if path.is_relative_to(data): raise ValueError('CMake编译输入越入未封存工具数据目录：'+str(path))
         if path.is_dir(): watch.directory(path)
     def buffers(source_units, build_root, name):
+        from .git_diff import build_arguments
         tool = Path(__file__).resolve().parents[1]
         worker = folder/name; worker.mkdir()
         rows = []
@@ -247,9 +238,9 @@ def prepare(root, config, cfg, workspace, folder, progress, diagnostics, watch):
                 file = no_links(path)
                 logical = '<构建>/'+file.relative_to(build_root).as_posix() if file.is_relative_to(build_root) else str(file)
                 values.append([logical,{k:row.get(k) for k in ('status','sha256','size')}])
-            rows.append([name,sorted(values)])
+            rows.append(digest([name, build_arguments(unit, root), sorted(values)]))
         watch.check()
-        return digest(rows)
+        return digest(sorted(rows))
     probe_buffers = buffers(probe_units,probe_build,'probe-inputs')
     diagnostics.stage('全新私有目录完成只读CMake实际构建并核对配置/生成输入')
     units, compilation, directory, executor = build('final')
@@ -257,8 +248,7 @@ def prepare(root, config, cfg, workspace, folder, progress, diagnostics, watch):
               if not no_links(p).is_relative_to(probe_build)}
     after = {p: {k:r.get(k) for k in ('status','sha256','size')} for p,r in compilation['consumed_inputs'].items()
              if not no_links(p).is_relative_to(directory)}
-    if (before != after or _signature(probe_units,root) != _signature(units,root)
-            or probe_buffers != buffers(units,directory,'final-inputs')):
+    if before != after or probe_buffers != buffers(units,directory,'final-inputs'):
         raise ValueError('CMake配置输入或实际编译闭包在两次构建间不等价；禁止固定/扫描')
     validate(fixed,root,cfg,reverify_original=True); watch.check()
     compilation['guarded_build'] = dict(version=1,source_readonly=True,namespace_changes_checked=True,

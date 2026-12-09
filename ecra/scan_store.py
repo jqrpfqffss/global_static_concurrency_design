@@ -4,7 +4,7 @@ This module does not classify evidence. Publication accepts complete facts and
 reports; no field, list order, duplicate or JSON scalar type is discarded.
 """
 from collections import OrderedDict
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import itertools
 import json
@@ -15,6 +15,8 @@ import sqlite3
 import struct
 import sys
 import uuid
+
+from .path_io import filesystem_path, lstat_if_present, publication_io, sqlite_uri
 
 SCHEMA_VERSION = 3
 SUPPORTED_VERSIONS = {1, 2, 3}
@@ -119,7 +121,7 @@ def schema_for_version(version):
 
 def connect_readonly(path):
     """Never execute schema-owned code or attach databases from an import."""
-    conn = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)
+    conn = sqlite3.connect(sqlite_uri(path, 'ro'), uri=True)
     try:
         conn.execute('PRAGMA query_only=ON')
         conn.execute('PRAGMA trusted_schema=OFF')
@@ -494,17 +496,37 @@ def publish_json_scan(path, facts_path, report_path, *, scan_id, project_id, pro
         profile_id=profile_id, validation_state=validation_state)
 
 
+@contextmanager
+def private_database(folder):
+    while True:
+        temp = folder/('d' + uuid.uuid4().hex[:12] + '.tmp')
+        if (lstat_if_present(temp.with_suffix('.compaction-failed')) is not None
+                or any(lstat_if_present(str(temp) + suffix) for suffix in ('-journal', '-wal', '-shm'))):
+            continue
+        try:
+            with publication_io('独占创建数据库', temp), filesystem_path(temp).open('xb'):
+                pass
+        except FileExistsError:
+            continue
+        break
+    try:
+        yield temp
+    finally:
+        with publication_io('清理数据库暂存', temp):
+            filesystem_path(temp).unlink(missing_ok=True)
+
+
 def _publish(path, build_roots, *, scan_id, project_id, profile_id, validation_state,compact=None):
     if validation_state not in {'UNVERIFIED', 'LEGACY_READ_ONLY', 'STATIC_VALIDATED'}:
         raise ValueError('未知静态快照有效性状态')
     path = Path(path)
-    if path.exists():
+    if filesystem_path(path).exists():
         raise FileExistsError(f'扫描快照已存在，拒绝覆盖: {path}')
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + '.' + uuid.uuid4().hex + '.pending')
-    try:
+    filesystem_path(path.parent).mkdir(parents=True, exist_ok=True)
+    with private_database(path.parent) as temp:
         from .scan_diagnostics import interruptible_sqlite
-        with closing(sqlite3.connect(temp)) as conn, interruptible_sqlite(conn):
+        with publication_io('SQLite 写入及校验', temp, path), closing(
+                sqlite3.connect(sqlite_uri(temp, 'rw'), uri=True)) as conn, interruptible_sqlite(conn):
             conn.execute('PRAGMA foreign_keys=ON')
             conn.execute('PRAGMA synchronous=FULL')
             # Bounded writer page cache: leave the ordered graph, unique
@@ -538,13 +560,12 @@ def _publish(path, build_roots, *, scan_id, project_id, profile_id, validation_s
                 # This private new authority is not referenced or published.
                 # Preserve failed compaction for diagnosis; never replace an
                 # older published scan or expose a partially checked file.
-                os.rename(temp,temp.with_suffix('.compaction-failed'))
+                os.link(filesystem_path(temp), filesystem_path(temp.with_suffix('.compaction-failed')))
                 raise
         # NTFS/ext4 hard-link publication is atomic and exclusive. A crash
         # cannot expose an empty claim file or overwrite an older archive.
-        os.link(temp, path)
-    finally:
-        temp.unlink(missing_ok=True)
+        with publication_io('独占发布数据库', temp, path):
+            os.link(filesystem_path(temp), filesystem_path(path))
     return roots
 
 

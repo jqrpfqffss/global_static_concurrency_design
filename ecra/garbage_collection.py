@@ -107,8 +107,11 @@ def _references(data, *, duplicates=None, relocated=None):
                      and value.get('scan_id') == metadata['scan_id'] and bool(expected)
                      and all(value[key] == metadata.get(key) for key in ('project_id','facts_hash','report_hash')
                              if key in value))
-            intents = no_links(folder/'.ecra-receipt-writes')
-            if intents.is_dir() and any(intents.iterdir()):
+            from .archive_staging import RECEIPT_STAGE
+            from .path_io import filesystem_path
+            intents = filesystem_path(no_links(folder/'.ecra-receipt-writes'))
+            new_intents = filesystem_path(no_links(folder/RECEIPT_STAGE))
+            if (intents.is_dir() and any(intents.iterdir())) or any(new_intents.glob('*.tmp')):
                 bound = False  # A complete pre-rename result may still be replayed.
                 proof.update(b'unresolved-receipt-write')
             if not bound:

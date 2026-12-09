@@ -6,6 +6,7 @@ import re
 
 from .scan_store import EvidenceProvider, connect_readonly, schema_for_version
 from .workspace import no_links
+from .path_io import filesystem_path
 
 
 DELETED_REVIEW_PREFIX = '@deleted:'
@@ -30,7 +31,7 @@ REVIEWABLE_BASELINE_IDS = DELETED_IDS + """ AND (NOT EXISTS(SELECT 1 FROM main.e
  AND CAST(v.value AS TEXT)='1'))"""
 
 def _stamp(path):
-    stat = path.stat()
+    stat = filesystem_path(path).stat()
     return stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino
 
 
@@ -89,9 +90,9 @@ class DiffReviewEvidence:
         for candidate in (self.directory/'evidence'/expected,
                           self.directory/'git_diff'/'evidence'/expected/'scan.db'):
             path = no_links(candidate)
-            if not path.is_file():
+            if not filesystem_path(path).is_file():
                 continue
-            with path.open('rb') as stream:
+            with filesystem_path(path).open('rb') as stream:
                 if stream.read(16) != b'SQLite format 3\0':
                     continue  # Legacy JSON-only baseline
             binding = _verified(path, expected, _stamp(path), self.progress)

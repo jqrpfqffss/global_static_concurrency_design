@@ -17,7 +17,7 @@ class ScanStorage:
 
     def compress(self,path,kind):
         path=no_links(path)
-        allowed=(kind=='authority' and path.parent==self.out and re.fullmatch(r'scan\.db\.[a-f0-9]{32}\.pending',path.name)
+        allowed=(kind=='authority' and path.parent==self.out and re.fullmatch(r'd[a-f0-9]{12}\.tmp|scan\.db\.[a-f0-9]{32}\.pending',path.name)
                  or kind=='worker' and path.parent==self.out/'workers' and path.name.endswith('.response.json')
                  or kind=='cache' and path.parent==self.cache/'tu-v1' and re.fullmatch(r'[a-f0-9]{64}\.facts',path.name))
         if not allowed:raise ValueError('文件不属于本次新建封闭载荷，拒绝空间整理')

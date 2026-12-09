@@ -1,0 +1,289 @@
+{
+  "date": "2026-12-08",
+  "branch": "optimize_ccc",
+  "commit": "7f54cb9822",
+  "host": "Windows 10 Pro 21H2 build 19044",
+  "python": "3.10.9",
+  "sqlite": "3.39.4",
+  "windows_11_desktop": "untested",
+  "field_traceback": "unavailable",
+  "real_field_firmware": "unavailable",
+  "revisions": [
+    "19a2eb7a9c2a8a5f95a71a84f0408e550a459ec9",
+    "d8737dd25dbdb902fa206b5ccb9f814e3339d18f"
+  ],
+  "engine": "bfbc05458bd641530b5d87be398add4605d28b8e361bcbeff72fa212b74e434d",
+  "verified_distribution_source_files": {
+    "ecra/archive_staging.py": "7e6824e060293a2967e42c9cdfc2b912329c9c66e0dd5d79283ecea7b223a61f",
+    "ecra/cli.py": "9a3af3b7627365a8c6770361029d368bb67c29258af63eab9b228d2503a6a67d",
+    "ecra/common.py": "88a995bc33f938ac3e6480f127927ec3318545cad48065a9ec15d2f78c89cb55",
+    "ecra/diff_review.py": "746bcb9eae1d019b2ef63c0b175c6cb813e3c9b8848ce065be3a4f311a31a49a",
+    "ecra/garbage_collection.py": "46eef8e0c2fc0df500c6ed62bd6080f869253cdfeb2ca5b1afc53557e43f4a1d",
+    "ecra/git_diff.py": "d99c381295e639e73a210745c23235f274be9767e445b5655d0c4547ad6440a5",
+    "ecra/human_reviews.py": "6947356b9fbee0244b7c3889c94439b53b39df3762c5db2b89be39a1df9524fa",
+    "ecra/path_io.py": "6d5dff735a2d602cbbcc89bfd0892d5b9fc3505a7a5504d70b9528134994d32b",
+    "ecra/publication_probe.py": "b11957a4d1fc06eab281225641da35fbd3c479a78bc32987a1983a7d19cf23eb",
+    "ecra/report_package.py": "4f8bf2d16865836ce03b686f90a1e83bec836a883b94d1e51ae3f2e7085bfc34",
+    "ecra/review_archive.py": "ee5845dad1925bb8c7c13d530d8f5511364bea39882bf6d9cc6e63600677bcce",
+    "ecra/scan_diagnostics.py": "983fdb6a77b36156d8e6f4e99b496f4a100e3f662c4f5dad13035e42aace1730",
+    "ecra/scan_persistence.py": "1d1436d17428da5689757f760f1f0bef3f1b323b17bf128447a6f5e6740c23d8",
+    "ecra/scan_store.py": "611d210b125ed84e350409ae94d56c7b7d46d175d318c64d1bd949f8f076c204",
+    "ecra/storage_compaction.py": "4c313dc8783a23a052336960c3fd163b14a4aaead3abb92de29b47005daa6bad",
+    "ecra/studio/preflight.py": "e9a71975cd5d79bf1b171ad6d406df5f4e700cff9cc75b4c05a31942681553d2",
+    "ecra/workflow.py": "5bd68d3d5804fec013328f4786454972e719d2b8c298029bbd2e358c726bdbba",
+    "ecra/workspace.py": "7b46d8b9be512a7787d281a0f39589709bb8d3d26c6fca2c6bdf26f34d14446e"
+  },
+  "distribution_inventory_sha256": "b974885c8ce21db72f332802f598b05fd139432243a4ae8a218d792979f591fd",
+  "verified_distribution_entries": 37936,
+  "native_packaging_checks": 34,
+  "prior_pytest": {
+    "final-storage.log": "72 passed, 1 warning, 12 subtests passed in 929.76s (0:15:29)",
+    "final-reviews.log": "18 passed, 1 warning, 18 subtests passed in 1317.90s (0:21:57)",
+    "final-git.log": "24 passed, 1 warning, 14 subtests passed in 1977.20s (0:32:57)",
+    "final-workspace.log": "39 passed, 3 subtests passed in 820.17s (0:13:40)",
+    "final-excel.log": "1 passed, 1 warning in 41.78s"
+  },
+  "studio_regressions": "30 passed, 1 warning, 45 subtests passed in 219.09s (0:03:39)",
+  "final_pytest": "24 passed, 6 subtests passed in 1817.19s (0:30:17)",
+  "native_paths": "Ran 7 tests in 5.191s",
+  "source_equivalence": {
+    "full": true,
+    "diff": true,
+    "variables": 2,
+    "accesses": 4,
+    "selected": [
+      "c:@shared",
+      "tu::main.c::c:main.c@other"
+    ],
+    "risks": {
+      "c:@shared": "SUSPECT",
+      "tu::main.c::c:main.c@other": "SAFE_PROVEN"
+    },
+    "reused_pre_upgrade_baseline": true,
+    "cache": {
+      "hit": true,
+      "corrupt": false
+    },
+    "reviews": [
+      {
+        "finding_id": "GS-35e2bb201dd68894",
+        "state": "PENDING",
+        "static_classification": "SUSPECT"
+      }
+    ],
+    "reopened_source_reports": [
+      "before-diff",
+      "accepted-20261208-diff"
+    ]
+  },
+  "paths": [
+    {
+      "code": "before",
+      "root": 172,
+      "stage": 320,
+      "evidence": 246,
+      "database": 221,
+      "journal": 229
+    },
+    {
+      "code": "before",
+      "root": 205,
+      "stage": 353,
+      "evidence": 279,
+      "database": 254,
+      "journal": 262
+    },
+    {
+      "code": "before",
+      "root": 174,
+      "stage": 322,
+      "evidence": 248,
+      "database": 223,
+      "journal": 231
+    },
+    {
+      "code": "after",
+      "root": 172,
+      "stage": 195,
+      "evidence": 246,
+      "database": 190,
+      "journal": 198
+    },
+    {
+      "code": "after",
+      "root": 174,
+      "stage": 197,
+      "evidence": 248,
+      "database": 192,
+      "journal": 200
+    },
+    {
+      "code": "after",
+      "root": 205,
+      "stage": 228,
+      "evidence": 279,
+      "database": 223,
+      "journal": 231
+    }
+  ],
+  "studio_tasks": {
+    "original": {
+      "id": "2663d061020c43b78232cadcb7aea584",
+      "state": "COMPLETE",
+      "selected": "2663d061020c43b78232cadcb7aea584"
+    },
+    "baseline-failure": {
+      "id": "1a30a0ff866543d79834685b1b342360",
+      "state": "FAILED",
+      "selected": "2663d061020c43b78232cadcb7aea584"
+    },
+    "baseline-retry": {
+      "id": "deac42dd2ae64da7bba4afce5821c8de",
+      "state": "COMPLETE",
+      "selected": "deac42dd2ae64da7bba4afce5821c8de"
+    },
+    "locator-failure": {
+      "id": "c6dbcd64852040b291ebb8179ae253a3",
+      "state": "FAILED",
+      "selected": "deac42dd2ae64da7bba4afce5821c8de"
+    },
+    "locator-retry": {
+      "id": "e1d6b631f09943ca8d94fdce6ef3e820",
+      "state": "COMPLETE",
+      "selected": "e1d6b631f09943ca8d94fdce6ef3e820"
+    }
+  },
+  "imported": {
+    "passed": true,
+    "scan_id": "e1d6b631f09943ca8d94fdce6ef3e820",
+    "package_sha256": "333287af41f75b9fc4a94acfaf04fa9e1c11c2b63e8cd767e0609ffcf778a8bb",
+    "members": 18,
+    "file_bytes": 240860,
+    "import_binding": {
+      "scan_id": "e1d6b631f09943ca8d94fdce6ef3e820",
+      "project_id": "24db6650d7c551d6ccc853334581ffa5fb7d65cc2bdeec09215b8b2188890297",
+      "profile_id": "path-publication",
+      "facts_hash": "1d08d154c92374a0142f2356a57962121170e9ae31eb7f76c397734bff6bf471",
+      "report_hash": "571df77ba9c644ff4e4f7ba608cc125a5540c8d0c2e0efc4c34bb8b6bc125ff6"
+    },
+    "database_sha256": "a4c79b1775fa1bfe1958ae11ae361b01f06fcc429554a053966c2b9d2e419557",
+    "import_format": "ECRA_REPORT",
+    "shown_in_clean_data_root": "H:\\global_static_concurrency_design\\build\\验 5a91\\workspace\\data-roots\\import"
+  },
+  "preflight": {
+    "before_native_denials": 3,
+    "deny": {
+      "passed": true,
+      "failure": {
+        "operation": "创建私有发布探测目录",
+        "errno": 13,
+        "winerror": 5,
+        "source": "H:\\global_static_concurrency_design\\build\\验 c4ce\\workspace\\data-roots\\probe-5v7s1q5t\\projects\\fw_24db6650d7c551d6ccc8\\results\\git_diff\\a77c3e1fa5ee\\artifacts",
+        "source_length": 157,
+        "target": "H:\\global_static_concurrency_design\\build\\验 c4ce\\workspace\\data-roots\\probe-5v7s1q5t\\projects\\fw_24db6650d7c551d6ccc8\\results\\git_diff\\a77c3e1fa5ee\\artifacts\\.pxxxxxxxxxxxxxxxxx517cfab3",
+        "target_length": 185
+      },
+      "raw_type": "PermissionError",
+      "traceback_saved": true,
+      "candidate_reserved": false,
+      "elapsed_seconds": 5.125
+    },
+    "restored": {
+      "passed": true,
+      "preflight_passed": true,
+      "candidate_reserved": false,
+      "elapsed_seconds": 19.172
+    }
+  },
+  "hard_exit_review": {
+    "passed": true,
+    "methods": [
+      "test_hard_exit_recovers_only_valid_receipts_and_releases_scan_lock",
+      "test_technical_failures_are_retried_without_losing_valid_receipts"
+    ],
+    "python": "3.10.9",
+    "application": "H:\\global_static_concurrency_design\\build\\验 c4ce",
+    "process_exits": 9,
+    "transport": "synthetic"
+  },
+  "archive_volume": {
+    "passed": true,
+    "directory": "H:\\global_static_concurrency_design\\build\\验 c4ce\\workspace\\data-roots\\qqq\\work\\publication-volume\\pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+    "root_length": 172,
+    "count": 3832,
+    "total_bytes": 413856,
+    "checked_by_byte": 3832,
+    "distinct_sha256": 3832,
+    "unchanged_on_second_pass": 3832,
+    "seconds_write": 2883.735,
+    "seconds_read_and_deduplicate": 23.531,
+    "pending": 0,
+    "registry_files": [
+      "t/i"
+    ],
+    "scan_or_manifest_created": false
+  },
+  "additional_processes": [
+    {
+      "passed": true,
+      "first": 2100,
+      "last_exclusive": 2966,
+      "count": 866,
+      "seconds": 2167.5
+    },
+    {
+      "passed": true,
+      "first": 2966,
+      "last_exclusive": 3832,
+      "count": 866,
+      "seconds": 2183.282
+    }
+  ],
+  "non_admin": {
+    "effective_administrator": false,
+    "integrity": [
+      "S-1-16-8192"
+    ],
+    "runs": [
+      {
+        "name": "full",
+        "valid": true,
+        "cache": null
+      },
+      {
+        "name": "diff-first",
+        "valid": true,
+        "cache": {
+          "hit": false,
+          "corrupt": false
+        }
+      },
+      {
+        "name": "diff-cached",
+        "valid": true,
+        "cache": {
+          "hit": false,
+          "corrupt": false
+        }
+      },
+      {
+        "name": "fixed-first",
+        "valid": true,
+        "cache": {
+          "hit": false,
+          "corrupt": false
+        }
+      },
+      {
+        "name": "fixed-repeat",
+        "valid": true,
+        "cache": {
+          "hit": true,
+          "corrupt": false
+        }
+      }
+    ],
+    "imported_scan": "4f7a4361c9494a698d1cb053d689932b"
+  },
+  "windows_kit_sha256": "4fe2fa8d9cecb4ed56a1e2d4d25db5b446e6202add429b7d66df84ff4343b0b7"
+}

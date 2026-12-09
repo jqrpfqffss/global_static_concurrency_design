@@ -110,6 +110,12 @@ def record_consumed_file(path, records):
         raise ValueError(f'构建输入在读取期间变化: {path}')
 
 
+class ConsumedFileChanged(ValueError):
+    def __init__(self, path):
+        self.path = path
+        super().__init__(f'CMake 配置或构建期间输入证据变化: {path}')
+
+
 def verify_consumed_files(records):
     """Recheck inputs used to choose a build, even when no scan will be published."""
     from .scan_stop import check_stop
@@ -118,7 +124,7 @@ def verify_consumed_files(records):
         actual = file_record(path)
         if (original.get('status') != 'OK' or original.get('unstable')
                 or actual.get('unstable') or content_key(original) != content_key(actual)):
-            raise ValueError(f'CMake 配置或构建期间输入证据变化: {path}')
+            raise ConsumedFileChanged(path)
 
 
 def read_consumed_text(path, records, *, errors='strict'):

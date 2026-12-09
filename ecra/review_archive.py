@@ -1,6 +1,5 @@
 """Durable files and content-addressed evidence for individual AI receipts."""
 from contextlib import closing, nullcontext
-from functools import lru_cache
 import hashlib
 import json
 import os
@@ -10,9 +9,10 @@ import shutil
 import sqlite3
 from tempfile import NamedTemporaryFile
 import time
-import uuid
 
 from .review_failure import compact, published_failure, validate_dispatch, validate_failure
+from .archive_staging import OBJECT_STAGE, RECEIPT_STAGE, abandoned_stages, new_stage, writer_birth as _writer_birth
+from .path_io import filesystem_path, ordinary_path, publication_io, sqlite_uri, sync_directory
 
 
 # Older releases used UTC timestamps with a random suffix. New work is named
@@ -20,19 +20,19 @@ from .review_failure import compact, published_failure, validate_dispatch, valid
 WORK_ID = r'(?:\d{8}T\d{12}-[0-9a-f]{8}|[0-9a-f]{32})'
 
 
-def _sync_directory(path):
-    if os.name != 'nt':
-        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-
-
 def durable_replace(source, target):
+    with publication_io('原子移动', source, target):
+        _move(filesystem_path(source), filesystem_path(target))
+
+
+def _move(source, target, *, replace=True):
     if os.name != 'nt':
-        source.replace(target)
-        _sync_directory(target.parent)
+        if replace:
+            source.replace(target)
+        else:
+            os.link(source, target)
+            source.unlink()
+        sync_directory(target.parent)
         return
     import ctypes
     from ctypes import wintypes
@@ -40,7 +40,7 @@ def durable_replace(source, target):
     move.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
     move.restype = wintypes.BOOL
     for attempt in range(5):
-        if move(str(source), str(target), 0x1 | 0x8):  # REPLACE_EXISTING | WRITE_THROUGH
+        if move(str(source), str(target), int(replace) | 0x8):  # WRITE_THROUGH
             return
         error = ctypes.get_last_error()
         if error not in {5, 32, 33} or attempt == 4:
@@ -48,25 +48,41 @@ def durable_replace(source, target):
         time.sleep(.05 * 2**attempt)
 
 
-def write_receipt(path, row, *, compact=False):
-    with NamedTemporaryFile(mode='w', encoding='utf-8', newline='', dir=path.parent, suffix='.pending', delete=False) as stream:
+def _publish_object(source, target, digest):
+    from .report_package import sha256
+    with publication_io('原子发布对象', source, target):
+        try:
+            _move(filesystem_path(source), filesystem_path(target), replace=False)
+        except FileExistsError:
+            if sha256(target) != digest:
+                raise ValueError('内容寻址审计对象损坏：'+str(ordinary_path(target)))
+            filesystem_path(source).unlink()
+
+
+def write_receipt(path, row, *, compact=False, newline=''):
+    with publication_io('创建收据暂存', path.parent, path):
+        stream = NamedTemporaryFile(mode='w', encoding='utf-8', newline=newline, dir=filesystem_path(path.parent),
+                                    delete=False)
+    with stream:
         temp = Path(stream.name)
         try:
-            json.dump(row, stream, ensure_ascii=False, indent=None if compact else 2,
-                      separators=(',', ':') if compact else None)
-            stream.flush()
-            os.fsync(stream.fileno())
+            with publication_io('写入并刷新收据', temp, path):
+                json.dump(row, stream, ensure_ascii=False, indent=None if compact else 2,
+                          separators=(',', ':') if compact else None)
+                stream.flush()
+                os.fsync(stream.fileno())
             stream.close()
             durable_replace(temp, path)
-        finally:
+        except BaseException:
             stream.close()
             temp.unlink(missing_ok=True)
+            raise
 
 
 def write_work_journal(path, row):
     """The exact temporary name is also owned by this dispatch after a crash."""
     temp = path.with_suffix('.json.tmp')
-    with temp.open('w', encoding='utf-8', newline='') as stream:
+    with filesystem_path(temp).open('w', encoding='utf-8', newline='') as stream:
         json.dump(row, stream, ensure_ascii=False, separators=(',', ':'))
         stream.flush()
         os.fsync(stream.fileno())
@@ -88,13 +104,8 @@ def _failure_intent(journal):
         return journal['failure_receipt']
 
 
-@lru_cache(maxsize=4)
-def _writer_birth(pid):
-    from .lock_owner import process_identity
-    return process_identity(pid) or 0
-
-
 def _same_prefix(partial, original):
+    partial, original = filesystem_path(partial), filesystem_path(original)
     if partial.stat().st_size > original.stat().st_size:
         return False
     with partial.open('rb') as left, original.open('rb') as right:
@@ -104,11 +115,6 @@ def _same_prefix(partial, original):
     return True
 
 
-def _new_stage(folder, hashed):
-    pid = os.getpid()
-    return folder/f'{hashed}.{pid}.{_writer_birth(pid)}.{uuid.uuid4().hex}.part'
-
-
 def _abandoned_digest(path):
     from .lock_owner import abandoned
     match = re.fullmatch(r'([0-9a-f]{64})\.([0-9]+)\.([0-9]+)\.[0-9a-f]{32}\.part', path.name)
@@ -116,29 +122,32 @@ def _abandoned_digest(path):
         return match[1]
 
 
+def _buffers(out, folder, legacy, expected=None):
+    from .workspace import no_links
+    yield from abandoned_stages(no_links(out/folder), expected)
+    old = filesystem_path(no_links(out/legacy))
+    if old.is_dir():
+        for path in old.glob((expected or '*') + '.*.part'):
+            hashed = _abandoned_digest(path)
+            if hashed is not None:
+                yield no_links(ordinary_path(path)), hashed
+
+
 def recover_object_copies(out, expected=None, *, progress=print):
     """Retire interrupted copy buffers only against a verified immutable original."""
     from .report_package import sha256
     from .workspace import no_links
-    stage = no_links(out/'.ecra-object-copies')
-    if not stage.is_dir():
-        return
-    candidates = stage.glob(expected+'.*.part') if expected else stage.iterdir()
-    for path in candidates:
-        hashed = _abandoned_digest(path)
-        if hashed is None:
-            continue
+    for path, hashed in _buffers(out, OBJECT_STAGE, '.ecra-object-copies', expected):
         try:
-            path = no_links(path)
-            target = no_links(out/'evidence'/hashed)
+            target = filesystem_path(no_links(out/'evidence'/hashed))
             if not target.is_file():
                 # A caller with an expected digest can finish the interrupted
                 # copy without declaring any SQLite event committed.
                 if expected == hashed and sha256(path) == expected:
-                    durable_replace(path, target)
+                    _publish_object(path, target, hashed)
                 continue
             if sha256(target) == hashed and _same_prefix(path, target):
-                path.unlink()
+                filesystem_path(path).unlink()
         except (OSError, ValueError) as exc:
             progress(f'归档复制暂存保留待重试 {path.name}：{exc}')
 
@@ -146,94 +155,86 @@ def recover_object_copies(out, expected=None, *, progress=print):
 def archive_object(out, source, expected=None):
     from .report_package import sha256
     raw = isinstance(source, bytes)
-    hashed = expected or (hashlib.sha256(source).hexdigest() if raw else sha256(source))
+    if raw or expected:
+        hashed = expected or hashlib.sha256(source).hexdigest()
+    else:
+        with publication_io('计算原件摘要', source):
+            hashed = sha256(source)
     if not isinstance(hashed, str) or not re.fullmatch('[0-9a-f]{64}', hashed):
         raise ValueError('复核对象摘要无效')
     from .workspace import no_links
     objects = no_links(out/'evidence')
-    if not objects.is_dir():
-        objects.mkdir(exist_ok=True)
-        _sync_directory(out)
+    if not filesystem_path(objects).is_dir():
+        with publication_io('创建对象目录', objects):
+            filesystem_path(objects).mkdir(exist_ok=True)
+            sync_directory(out)
     target = no_links(objects/hashed)
-    if not target.is_file():
-        stage = no_links(out/'.ecra-object-copies')
-        stage.mkdir(exist_ok=True)
+    if not filesystem_path(target).is_file():
         recover_object_copies(out, hashed)
-        if not target.is_file():
-            temp = _new_stage(stage, hashed)
-            try:
-                with temp.open('xb') as stream:
-                    if raw:
-                        stream.write(source)
-                    else:
-                        with source.open('rb') as original:
-                            shutil.copyfileobj(original, stream)
+        if not filesystem_path(target).is_file():
+            _publish_buffer(out/OBJECT_STAGE, target, source, hashed)
+        recover_object_copies(out, hashed)
+    with publication_io('校验正式对象', target):
+        if sha256(target) != hashed:
+            raise ValueError('内容寻址审计对象损坏：'+str(target))
+        return dict(sha256=hashed, size=filesystem_path(target).stat().st_size)
+
+
+def _publish_buffer(folder, target, source, hashed):
+    from .report_package import sha256
+    with publication_io('归档发布', folder, target), new_stage(folder, hashed) as (path, stream):
+        try:
+            with stream, publication_io('写入', path):
+                if isinstance(source, bytes):
+                    stream.write(source)
+                else:
+                    with publication_io('复制原件', source, path), filesystem_path(source).open('rb') as original:
+                        shutil.copyfileobj(original, stream)
+                with publication_io('刷新', path):
                     stream.flush()
                     os.fsync(stream.fileno())
-                if sha256(temp) != hashed:
+            with publication_io('读回校验', path):
+                if sha256(path) != hashed:
                     raise ValueError('写入的归档原件与预期摘要不一致：'+hashed)
-                durable_replace(temp, target)
-                recover_object_copies(out, hashed)
-            finally:
-                temp.unlink(missing_ok=True)
-    if sha256(target) != hashed:
-        raise ValueError('内容寻址审计对象损坏：'+str(target))
-    return dict(sha256=hashed, size=target.stat().st_size)
-
-
-def _intent_stage(out):
-    from .workspace import no_links
-    return no_links(out/'.ecra-receipt-writes')
+        except BaseException:
+            with publication_io('清理暂存', path):
+                filesystem_path(path).unlink(missing_ok=True)
+            raise
+        # Keep a complete, identifiable buffer if publication itself fails.
+        if folder.name == OBJECT_STAGE:
+            _publish_object(path, target, hashed)
+        else:
+            durable_replace(path, target)
 
 
 def _write_intent(out, path, row):
     from .scan_persistence import _encode
     hashed, raw = _encode(row)
-    stage = _intent_stage(out)
-    if not stage.is_dir():
-        stage.mkdir(exist_ok=True)
-        _sync_directory(out)
-    temp = _new_stage(stage, hashed)
-    with temp.open('xb') as stream:
-        try:
-            stream.write(raw.encode())
-            stream.flush()
-            os.fsync(stream.fileno())
-        except BaseException:
-            stream.close()
-            temp.unlink(missing_ok=True)
-            raise
-    # A failed rename leaves a complete, identifiable intent for recovery.
-    durable_replace(temp, path)
+    _publish_buffer(out/RECEIPT_STAGE, path, raw.encode(), hashed)
 
 
 def _recover_intents(out, conn, watermark, progress):
     from .report_package import sha256
     from .scan_persistence import review_head, review_request
-    from .workspace import no_links
-    stage = _intent_stage(out)
-    if not stage.is_dir():
-        return
-    for item in stage.iterdir():
-        hashed = _abandoned_digest(item)
-        if hashed is None:
-            continue
+    for item, hashed in _buffers(out, RECEIPT_STAGE, '.ecra-receipt-writes'):
         try:
-            item = no_links(item)
-            original = local_name(out/'evidence', hashed)
+            item = filesystem_path(item)
+            original = filesystem_path(local_name(out/'evidence', hashed))
             if sha256(item) != hashed:
                 if original.is_file() and sha256(original) == hashed and _same_prefix(item, original):
                     item.unlink()
                 continue  # Otherwise this is an incomplete pre-commit result.
             row = json.loads(item.read_bytes())
             fid = row['finding_id']
-            target = local_name(out/'review', fid+'.result.json')
+            target = filesystem_path(local_name(out/'review', fid+'.result.json'))
             if target.is_file():
                 if sha256(target) == hashed or (original.is_file() and sha256(original) == hashed):
                     item.unlink()
                 continue
             head = review_head(conn, fid, watermark)
-            if (head and head[2] in {'PENDING', 'TECH_FAILED'} and head[0] == row.get('review_base_sequence')
+            if (row.get('state') in {'DONE', 'TECH_FAILED'} and isinstance(row.get('review_request'), str)
+                    and row['review_request'] and type(row.get('review_base_sequence')) is int
+                    and head and head[2] in {'PENDING', 'TECH_FAILED'} and head[0] == row['review_base_sequence']
                     and review_request(conn, fid, head[0]) == row.get('review_request')):
                 # Normal receipt reconciliation verifies all originals before commit.
                 durable_replace(item, target)
@@ -306,9 +307,9 @@ def review_original(folder, files, name, expected):
         if entry['sha256'] != expected:
             raise ValueError('复核原件与归档清单不一致：'+name)
         path = local_name(folder.parent/'evidence', expected)
-        if path.stat().st_size != entry['size']:
+        if filesystem_path(path).stat().st_size != entry['size']:
             raise ValueError('复核归档原件长度不符：'+name)
-    if not path.is_file() or sha256(path) != expected:
+    if not filesystem_path(path).is_file() or sha256(path) != expected:
         raise ValueError('OpenCode 日志/证据包校验失败：'+name)
     return path
 
@@ -318,7 +319,7 @@ def committed_receipt(folder, row):
     from .scan_persistence import _encode
     if compact(row) and (folder.parent/'scan.db').is_file():
         from .scan_persistence import snapshot_head
-        with closing(sqlite3.connect((folder.parent/'reviews.db').resolve().as_uri()+'?mode=ro', uri=True)) as conn:
+        with closing(sqlite3.connect(sqlite_uri(folder.parent/'reviews.db', 'ro'), uri=True)) as conn:
             conn.execute('PRAGMA trusted_schema=OFF')
             return published_failure(conn, row, snapshot_head(conn)['watermark'])
     if 'archived_files' in row and 'review_base_sequence' in row:
@@ -478,7 +479,7 @@ def retry_published_failures(data, stopping):
                     if not paths or not no_links(out/'reviews.db').is_file() or not no_links(out/'scan.db').is_file():
                         continue
                     validate_review_binding(out, EvidenceProvider(out/'scan.db'))
-                    with closing(sqlite3.connect((out/'reviews.db').resolve().as_uri()+'?mode=ro', uri=True)) as conn:
+                    with closing(sqlite3.connect(sqlite_uri(out/'reviews.db', 'ro'), uri=True)) as conn:
                         conn.execute('PRAGMA trusted_schema=OFF')
                         watermark = snapshot_head(conn).get('watermark')
                         for path in paths:
@@ -685,7 +686,7 @@ def review_inventory(out, row):
                 raise ValueError('同名复核原件摘要冲突：'+name)
             continue
         path = review_original(folder, existing, name, hashed)
-        files[name] = dict(sha256=hashed, size=path.stat().st_size)
+        files[name] = dict(sha256=hashed, size=filesystem_path(path).stat().st_size)
     return files
 
 
@@ -698,7 +699,7 @@ def archive_review_files(out, row):
         if name in originals and originals[name] != hashed:
             raise ValueError('复核归档摘要不一致：'+name)
         target = local_name(out/'evidence', hashed)
-        if not target.exists():
+        if not filesystem_path(target).exists():
             folder = out/'review'
             if name not in originals:
                 if re.fullmatch(r'[0-9a-f]{64}(?:\.index)?\.md', name):
@@ -750,7 +751,7 @@ def duplicate_files(out, row, *, aliases=False, relocated=None):
         target = local_name(out/'evidence', hashed)
         if sha256(content) != hashed:
             continue
-        if not target.is_file() or content.stat().st_size != target.stat().st_size or sha256(target) != hashed:
+        if not target.is_file() or content.stat().st_size != filesystem_path(target).stat().st_size or sha256(target) != hashed:
             raise DamagedArchive('已提交复核的审计对象损坏，工作原件保留：'+name)
         yield path, hashed
     yield from execution_journal(out, row, relocated)
@@ -1072,7 +1073,7 @@ def reconcile_reviews(root, out, targets, rows, fingerprint, *, progress=print):
 
 def archived_file(out, name, finding_id):
     """Resolve an archived name within one finding's immutable event history."""
-    database = (out/'reviews.db').resolve().as_uri()+'?mode=ro'
+    database = sqlite_uri(out/'reviews.db', 'ro')
     with closing(sqlite3.connect(database, uri=True)) as conn:
         conn.execute('PRAGMA trusted_schema=OFF')
         from .scan_persistence import snapshot_head
@@ -1120,7 +1121,7 @@ def manual_original(out, row, name):
         return None
     expected = entry['sha256']
     for path in (local_name(out/'evidence', expected), local_name(out/'review', name)):
-        if path.is_file() and path.stat().st_size == entry['size'] and sha256(path) == expected:
+        if filesystem_path(path).is_file() and filesystem_path(path).stat().st_size == entry['size'] and sha256(path) == expected:
             return path
     return None
 
@@ -1200,7 +1201,7 @@ def seal_manual_context(out, rows, *, auto_review=()):
             checked.add(key)
             path = manual_context_path(out, name)
             obj = local_name(out/'evidence', entry['sha256'])
-            if obj.is_file() and obj.stat().st_size == entry['size'] and sha256(obj) == entry['sha256']:
+            if filesystem_path(obj).is_file() and filesystem_path(obj).stat().st_size == entry['size'] and sha256(obj) == entry['sha256']:
                 continue
             if archive_object(out, path, entry['sha256']) != entry:
                 raise ValueError('手动复核共享材料已变化')
@@ -1211,7 +1212,7 @@ def package_manual_exports(out, database, stage_file, files, manifest):
     from .report_package import sha256
     from .scan_persistence import snapshot_head
     entries = {}
-    with closing(sqlite3.connect(Path(database).resolve().as_uri()+'?mode=ro', uri=True)) as conn:
+    with closing(sqlite3.connect(sqlite_uri(database, 'ro'), uri=True)) as conn:
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_events'").fetchone():
             return
         head = snapshot_head(conn)
@@ -1249,7 +1250,7 @@ def package_manual_exports(out, database, stage_file, files, manifest):
                     raise ValueError('手动复核共享材料摘要无效')
                 key = 'evidence/'+expected
                 source = files.get(key) or local
-                if key not in files and (source.stat().st_size != record['size'] or sha256(source) != expected):
+                if key not in files and (filesystem_path(source).stat().st_size != record['size'] or sha256(source) != expected):
                     raise ValueError('手动复核共享文件已变化：'+name)
                 files[key] = source
                 entries['review/'+name] = record
@@ -1261,7 +1262,7 @@ def package_manual_exports(out, database, stage_file, files, manifest):
                     raise ValueError('手动导出文件摘要无效')
                 key = 'evidence/'+expected
                 source = files.get(key) or local_name(out/'review', name)
-                if source.stat().st_size != record['size'] or sha256(source) != expected:
+                if filesystem_path(source).stat().st_size != record['size'] or sha256(source) != expected:
                     raise ValueError('手动导出文件已变化，无法发布原始版本：'+name)
                 entries['review/'+name] = record
                 files[key] = source
@@ -1298,7 +1299,7 @@ def validate_event_archives(out, database, *, progress=None, package_files=None)
     from pathlib import PurePosixPath
     from .report_package import OBJECT, sha256
     checked = set()
-    with closing(sqlite3.connect(Path(database).resolve().as_uri()+'?mode=ro', uri=True)) as conn:
+    with closing(sqlite3.connect(sqlite_uri(database, 'ro'), uri=True)) as conn:
         conn.execute('PRAGMA trusted_schema=OFF')
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='ai_events' AND type='table'").fetchone():
             return
@@ -1326,6 +1327,6 @@ def validate_event_archives(out, database, *, progress=None, package_files=None)
                 if package_files is not None and 'evidence/'+object_hash not in package_files:
                     raise ValueError('结果包缺少逐项复核审计原件：'+name)
                 target = out/'evidence'/object_hash
-                if target.stat().st_size != size or (object_hash not in checked and sha256(target, progress=progress) != object_hash):
+                if filesystem_path(target).stat().st_size != size or (object_hash not in checked and sha256(target, progress=progress) != object_hash):
                     raise ValueError('逐项复核审计原件损坏：'+name)
                 checked.add(object_hash)

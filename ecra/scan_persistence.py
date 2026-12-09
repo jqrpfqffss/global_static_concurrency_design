@@ -14,6 +14,7 @@ import traceback
 import uuid
 
 from .common import read_json, write_json
+from .path_io import failure_message, filesystem_path, sqlite_uri
 from .scan_store import EvidenceProvider, publish_scan
 
 MARKER = 'storage.json'
@@ -26,7 +27,7 @@ from .human_reviews import AI_SCHEMA
 
 
 def is_canonical(out):
-    return (Path(out)/MARKER).is_file() or (Path(out)/'scan.db').is_file()
+    return filesystem_path(Path(out)/MARKER).is_file() or filesystem_path(Path(out)/'scan.db').is_file()
 
 
 def artifact(path):
@@ -39,11 +40,11 @@ def artifact(path):
     else:
         return None
     database = out/'scan.db'
-    return (database, name) if database.is_file() else None
+    return (database, name) if filesystem_path(database).is_file() else None
 
 
 def exists(path):
-    return Path(path).is_file() or artifact(path) is not None
+    return filesystem_path(path).is_file() or artifact(path) is not None
 
 
 def result_revision(conn, *, attached=False):
@@ -67,9 +68,9 @@ def snapshot_head(conn):
 
 def runtime(out, *, with_reviews=True):
     path = Path(out)/'reviews.db'
-    if not path.is_file():
+    if not filesystem_path(path).is_file():
         return {}
-    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True)) as conn:
+    with closing(sqlite3.connect(sqlite_uri(path, 'ro'), uri=True)) as conn:
         conn.execute('PRAGMA trusted_schema=OFF')
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_snapshots'").fetchone():
             return {}
@@ -140,7 +141,7 @@ def _append_snapshot(conn, report, watermark):
 
 
 def _review_connection(out):
-    conn = sqlite3.connect(Path(out)/'reviews.db', timeout=20)
+    conn = sqlite3.connect(sqlite_uri(Path(out)/'reviews.db', 'rwc'), uri=True, timeout=20)
     try:
         conn.execute('PRAGMA trusted_schema=OFF')
         conn.execute('PRAGMA synchronous=FULL')
@@ -210,7 +211,7 @@ def review_request(conn, finding_id, sequence):
 
 def validate_review_binding(out, provider):
     path = out/'reviews.db'
-    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as conn:
+    with closing(sqlite3.connect(sqlite_uri(path, 'ro'),uri=True)) as conn:
         conn.execute('PRAGMA trusted_schema=OFF')
         row = conn.execute('SELECT scan_id,project_id,facts_hash,report_hash FROM binding WHERE singleton=1').fetchone()
     binding = provider.metadata()
@@ -272,7 +273,7 @@ def commit_review_result(conn, ordinal, row):
 
 def queue_directory(path):
     path=Path(path)
-    if path.name=='queue.json' and path.parent.name=='review' and (path.parent.parent/'scan.db').is_file():
+    if path.name=='queue.json' and path.parent.name=='review' and filesystem_path(path.parent.parent/'scan.db').is_file():
         return path.parent.parent
     return None
 
@@ -322,7 +323,7 @@ def _ai_label_page(conn, finding_ids):
 def _ai_search_labels(database, identity):
     # Labels come from sealed facts. Reuse the small label projection across
     # successive revisions while a search filter is active.
-    with closing(sqlite3.connect(database.as_uri()+'?mode=ro', uri=True)) as conn:
+    with closing(sqlite3.connect(sqlite_uri(database, 'ro'), uri=True)) as conn:
         conn.execute('PRAGMA trusted_schema=OFF')
         return tuple(conn.execute(_ai_labels()))
 
@@ -347,7 +348,7 @@ def _ai_progress(conn, meta):
 
 
 def ai_progress(out):
-    with closing(sqlite3.connect((Path(out)/'reviews.db').resolve().as_uri()+'?mode=ro', uri=True)) as conn:
+    with closing(sqlite3.connect(sqlite_uri(Path(out)/'reviews.db', 'ro'), uri=True)) as conn:
         conn.execute('PRAGMA trusted_schema=OFF')
         return review_progress(_ai_progress(conn, snapshot_head(conn)))
 
@@ -411,10 +412,10 @@ def ai_page(out, offset=0, limit=50, *, outcome='', search='', revision=None, fi
         return dict(items=rows[offset:offset+limit],total=len(rows),all_total=all_total,states=states,groups=groups,offset=offset,
                     revision=current_revision, progress=review_progress(states), retry_failed_count=retryable,
                     next_offset=offset+limit if offset+limit<len(rows) else None)
-    with closing(sqlite3.connect((Path(out)/'reviews.db').resolve().as_uri()+'?mode=ro',uri=True)) as conn:
+    with closing(sqlite3.connect(sqlite_uri(Path(out)/'reviews.db', 'ro'),uri=True)) as conn:
         conn.execute('PRAGMA trusted_schema=OFF')
         database = (Path(out)/'scan.db').resolve()
-        conn.execute('ATTACH DATABASE ? AS evidence', (database.as_uri()+'?mode=ro',))
+        conn.execute('ATTACH DATABASE ? AS evidence', (sqlite_uri(database, 'ro'),))
         if search:
             info = database.stat()
             labels = _ai_search_labels(database, (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
@@ -492,15 +493,15 @@ def persist(out, facts, report, reviews, *, _existing_only=False):
     from .human_reviews import ReviewStore
     out = Path(out)
     database = out/'scan.db'
-    if not database.exists():
+    if not filesystem_path(database).exists():
         if _existing_only:raise ValueError('已有权威库不可用，不能用运行时元数据重建静态事实')
-        settings = json.loads((out/MARKER).read_text(encoding='utf-8'))
+        settings = read_json(out/MARKER)
         provenance = dict(storage_version=1, project_root=report.get('workspace', {}).get('project_root'),
                           input_files={})
         # The original byte hashes are retained, with receipts embedded in the
         # authority. Runtime files remain available for strict input replay.
         for name in ('input_manifest.json', 'input_closure.json'):
-            path = out/name
+            path = filesystem_path(out/name)
             if path.is_file():
                 raw = path.read_bytes()
                 provenance['input_files'][name] = dict(sha256=hashlib.sha256(raw).hexdigest(),
@@ -558,7 +559,7 @@ def archive_audit(out):
     from .workspace import no_links
     out = Path(out)
     objects = no_links(out/'evidence')
-    objects.mkdir(exist_ok=True)
+    filesystem_path(objects).mkdir(exist_ok=True)
     from .fact_parts import retry_worker_cleanup
     retry_worker_cleanup(out)
     records = {}
@@ -567,7 +568,7 @@ def archive_audit(out):
                  'review/configuration-error.json', 'diagnostics/completion.json',
                  'diagnostics/full-verification-summary-proof.json'):
         source = no_links(out/name)
-        if source.is_file():
+        if filesystem_path(source).is_file():
             records[name] = archive_object(out, source)
     if 'scan_state.json' in records:
         pin = read_json(out/'scan_state.json').get('git_diff_pin') or {}
@@ -583,13 +584,13 @@ def archive_audit(out):
             from .report_package import sha256
             if not re.fullmatch('[0-9a-f]{64}', expected) or sha256(source) != expected:
                 raise ValueError('Git Diff 固定证据摘要不一致：'+relative)
-            if not (objects/expected).exists():
+            if not filesystem_path(objects/expected).exists():
                 try:
-                    os.link(source, objects/expected)
+                    os.link(filesystem_path(source), filesystem_path(objects/expected))
                 except OSError:
                     pass
             records[relative] = archive_object(out, source, expected)
-    marker = read_json(out/MARKER) if (out/MARKER).is_file() else {}
+    marker = read_json(out/MARKER) if filesystem_path(out/MARKER).is_file() else {}
     if marker.get('derivation') == 'LINKED_MULTICORE_COMBINATION':
         components = EvidenceProvider(out/'scan.db').load('provenance', ['components'])
         for ordinal, component in enumerate(components):
@@ -599,7 +600,7 @@ def archive_audit(out):
     index = json.dumps(dict(version=1, files=records), ensure_ascii=False, sort_keys=True).encode()
     sha = archive_object(out, index)['sha256']
     audit = dict(audit_index=sha, audit_files=len(records))
-    if (out/'manifest.json').is_file():
+    if filesystem_path(out/'manifest.json').is_file():
         previous = read_json(out/'manifest.json')
         indices = set(previous.get('audit_indices', []))
         if previous.get('audit_index'):
@@ -702,12 +703,13 @@ def previous_finding_ids(out,workspace):
 def _publication_failed(out, exc):
     interrupted = isinstance(exc, KeyboardInterrupt)
     state, code = ('INTERRUPTED', 130) if interrupted else ('FAILED', 3)
-    error = f'{type(exc).__name__}: {exc}'
+    error = failure_message(exc)
     write_json(out/'result_validity.json', dict(analysis_valid=False, state=state, error=error))
     run = read_json(out/'run.json')
     run.update(state=state, exit_code=code, error=error, failed_stage='publication')
     write_json(out/'run.json', run)
-    with (out/'diagnostics/exception.log').open('a', encoding='utf-8') as log:
+    with filesystem_path(out/'diagnostics/exception.log').open('a', encoding='utf-8') as log:
+        log.write(error+'\n')
         traceback.print_exception(type(exc), exc, exc.__traceback__, file=log)
 
 
@@ -759,8 +761,8 @@ def _publish_checkpoint(out, root, cfg, workspace, profile_id, *, compiler_view,
         pass
     write_receipt(out/'manifest.json', manifest)
     pointer = dict(project_id=workspace.project_id, scan_id=binding['scan_id'])
-    write_receipt(latest, pointer)
     write_receipt(profile_pointer, pointer)
+    write_receipt(latest, pointer)
 
 
 def _run_canonical(root, config_path=None, no_review=False, doctor_only=False, review_safe_sample=0,
@@ -792,51 +794,64 @@ def _run_canonical(root, config_path=None, no_review=False, doctor_only=False, r
         if not IDENTITY.fullmatch(ident) or not IDENTITY.fullmatch(profile_id):
             raise ValueError('扫描身份无效')
         out = no_links(Path(workspace.workspace_root)/'scans'/ident)
-        out.mkdir(parents=True, exist_ok=False)
+        filesystem_path(out).mkdir(parents=True, exist_ok=False)
         workspace = replace(workspace, results_root=str(out), cache_root=str(Path(workspace.cache_root)/'formal'),
                             snapshots_root=str(out/'snapshots'))
         write_json(out/MARKER, dict(version=1, scan_id=ident, project_id=workspace.project_id,
                                    profile_id=profile_id, config_file=str(config_file),storage_policy=fixed_policy))
-        previous_pointers = {}
+        pointers = [Path(workspace.project_workspace)/name for name in
+                    ('latest-scan.json', 'latest-scan-'+profile_id+'.json')]
+        previous_pointers = {path: read_json(path) for path in pointers if filesystem_path(path).is_file()}
+
+        def restore_pointers():
+            # The project scan lock covers publication and rollback of both locators.
+            for path in pointers:
+                if filesystem_path(path).is_file() and read_json(path).get('scan_id') == ident:
+                    if path in previous_pointers:
+                        write_json(path, previous_pointers[path])
+                    else:
+                        filesystem_path(path).unlink()
+
+        def withdraw_publication():
+            manifest = filesystem_path(out/'manifest.json')
+            if manifest.is_file():
+                manifest.replace(filesystem_path(out/'diagnostics/unpublished-manifest.json'))
+            restore_pointers()
+
         def publish_static(verify_inputs):
-            for name in ('latest-scan.json', 'latest-scan-'+profile_id+'.json'):
-                pointer = Path(workspace.project_workspace)/name
-                if pointer.is_file():
-                    previous_pointers[name] = read_json(pointer)
-            _publish_checkpoint(out, root, cfg, workspace, profile_id,
-                                compiler_view=_compiler_view, run_state='REVIEW_RUNNING', verify_inputs=verify_inputs)
+            try:
+                _publish_checkpoint(out, root, cfg, workspace, profile_id,
+                                    compiler_view=_compiler_view, run_state='REVIEW_RUNNING', verify_inputs=verify_inputs)
+            except BaseException:
+                withdraw_publication()
+                raise
 
         internal = {} if _compiler_view is None else dict(_compiler_view=_compiler_view)
         code = run(root, config_path, no_review, doctor_only, review_safe_sample, review_shared_sample,
                    scan_mode=scan_mode, _workspace=workspace, _cache_enabled=True,_lock_owned=True,
                    _publish_static=publish_static, _git_pin=_git_pin, **internal)
-        validity = json.loads((out/'result_validity.json').read_text(encoding='utf-8'))
-        if (out/'manifest.json').is_file():
-            manifest = read_json(out/'manifest.json')
-            if code == 3 and not validity['analysis_valid']:
-                # This scan's final input check failed. Keep its evidence and
-                # expose the prior valid scan as the current project result.
-                for name in ('latest-scan.json', 'latest-scan-'+profile_id+'.json'):
-                    pointer = Path(workspace.project_workspace)/name
-                    if pointer.is_file() and read_json(pointer).get('scan_id') == ident:
-                        if name in previous_pointers:
-                            write_json(pointer, previous_pointers[name])
-                        else:
-                            pointer.unlink()
-            elif code in {0, 1, 2}:
-                # The checkpoint's index predates the final scan diagnostics.
-                # Individual AI receipts already have their own immutable refs.
-                manifest.update(archive_audit(out))
-            manifest.update(run_state=read_json(out/'run.json')['state'],
-                            source_reverification=validity['analysis_valid'])
-            write_json(out/'manifest.json', manifest)
-            return code
-        if code not in {0, 1, 2} or not validity.get('analysis_valid'):
-            return code
+        validity = read_json(out/'result_validity.json')
         try:
+            if filesystem_path(out/'manifest.json').is_file():
+                manifest = read_json(out/'manifest.json')
+                if code == 3 and not validity['analysis_valid']:
+                    # This scan's final input check failed. Keep its evidence and
+                    # expose the prior valid scan as the current project result.
+                    restore_pointers()
+                elif code in {0, 1, 2}:
+                    # The checkpoint's index predates the final scan diagnostics.
+                    # Individual AI receipts already have their own immutable refs.
+                    manifest.update(archive_audit(out))
+                manifest.update(run_state=read_json(out/'run.json')['state'],
+                                source_reverification=validity['analysis_valid'])
+                write_json(out/'manifest.json', manifest)
+                return code
+            if code not in {0, 1, 2} or not validity.get('analysis_valid'):
+                return code
             _publish_checkpoint(out, root, cfg, workspace, profile_id,
                                 compiler_view=_compiler_view, run_state=read_json(out/'run.json')['state'])
         except (Exception, KeyboardInterrupt) as exc:
+            withdraw_publication()
             _publication_failed(out, exc)
             raise
         return code

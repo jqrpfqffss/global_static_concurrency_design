@@ -17,16 +17,16 @@ import time
 
 from .common import digest, read_json, write_json
 from .config import TOOL_ROOT
-from .path_io import is_link, lstat_if_present, resolved_path
+from .path_io import filesystem_path, is_link, lstat_if_present, ordinary_path, resolved_path
 
 
 def canonical(path):
-    value = Path(path).resolve().as_posix()
+    value = resolved_path(path).as_posix()
     return value.casefold() if os.name == 'nt' else value
 
 
 def no_links(path):
-    path = Path(path).absolute()
+    path = ordinary_path(path).absolute()
     for item in reversed((path, *path.parents)):
         info = lstat_if_present(item)
         if info is not None and is_link(info):
@@ -300,8 +300,9 @@ class WorkspaceResolver:
                     finally:
                         if claimed and published:
                             claim.unlink(missing_ok=True)
-            no_links(self.results_root).mkdir(parents=True, exist_ok=True)
-            for base, dirs, files in os.walk(self.results_root):
+            filesystem_path(no_links(self.results_root)).mkdir(parents=True, exist_ok=True)
+            for base, dirs, files in os.walk(filesystem_path(self.results_root)):
+                base = ordinary_path(base)
                 # Git manages the source trees; only data paths are writable
                 # storage. Firmware symlinks there are handled as source inputs.
                 dirs[:] = [d for d in dirs if Path(base)/d != Path(self.worktree_root)]

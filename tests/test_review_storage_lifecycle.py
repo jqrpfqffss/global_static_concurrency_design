@@ -219,9 +219,10 @@ review_archive.archive_object(folder, folder/'source')
 """
     process = subprocess.run([sys.executable, '-c', driver, str(tmp_path), str(complete)])
     assert process.returncode == 42
-    stage = tmp_path/'.ecra-object-copies'
-    interrupted, = stage.iterdir()
-    live = stage/f'{expected}.{os.getpid()}.{review_archive._writer_birth(os.getpid())}.{uuid.uuid4().hex}.part'
+    interrupted, = (tmp_path/'t').glob('*.tmp')
+    legacy = tmp_path/'.ecra-object-copies'
+    legacy.mkdir()
+    live = legacy/f'{expected}.{os.getpid()}.{review_archive._writer_birth(os.getpid())}.{uuid.uuid4().hex}.part'
     live.write_bytes(source.read_bytes()[:64])
     if complete:
         source.unlink()  # The finished copy alone can restore this expected object.
@@ -232,6 +233,47 @@ review_archive.archive_object(folder, folder/'source')
     assert sha256(tmp_path/'evidence'/expected) == expected
     assert not interrupted.exists()
     assert live.is_file()
+
+
+def test_mixed_receipt_stages_require_current_request_sequence_and_state(case):
+    import uuid
+    from ecra.scan_persistence import _encode, review_writer, snapshot_head
+    from ecra.path_io import filesystem_path
+    out, _, _, _ = case
+    request = 'a'*32
+    pending = dict(finding_id='F', state='PENDING', review_request=request)
+    append_runtime(out, {}, [pending])
+    folder = out/'review'
+    folder.mkdir(exist_ok=True)
+    target = folder/'F.result.json'
+    legacy = out/'.ecra-receipt-writes'
+    legacy.mkdir()
+
+    def old_buffer(row, pid, birth):
+        hashed, raw = _encode(row)
+        path = filesystem_path(legacy/f'{hashed}.{pid}.{birth}.{uuid.uuid4().hex}.part')
+        path.write_bytes(raw.encode())
+        return path
+
+    with review_writer(out) as db:
+        sequence = snapshot_head(db)['watermark']
+        result = dict(pending, state='DONE', review_base_sequence=sequence)
+        live = old_buffer(result, os.getpid(), review_archive._writer_birth(os.getpid()))
+        stale = old_buffer(dict(result, review_base_sequence=sequence-1), 2**31-1, 0)
+        with patch.object(review_archive, 'durable_replace', side_effect=PermissionError('held')), pytest.raises(PermissionError):
+            review_archive._write_intent(out, target, dict(result, review_request='b'*32))
+        review_archive._recover_intents(out, db, sequence, print)
+        assert not target.exists() and stale.is_file() and live.is_file()
+        valid = old_buffer(result, 2**31-1, 0)
+        review_archive._recover_intents(out, db, sequence, print)
+        assert read_json(target) == result and not valid.exists() and live.is_file()
+        assert runtime(out)['reviews'] == [pending]
+        target.unlink()
+        append_runtime(out, {}, [result])
+        head = snapshot_head(db)['watermark']
+        terminal = old_buffer(dict(result, review_base_sequence=head), 2**31-1, 0)
+        review_archive._recover_intents(out, db, head, print)
+        assert not target.exists() and terminal.is_file()
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Requires Windows delete-sharing semantics')

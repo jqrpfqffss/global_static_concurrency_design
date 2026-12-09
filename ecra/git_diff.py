@@ -10,8 +10,10 @@ import copy
 import os
 import re
 import subprocess
+from itertools import count
 
 from .common import digest, read_json, write_json
+from .path_io import filesystem_path, lstat_if_present
 
 SUMMARY_SCHEMA = 12
 
@@ -121,11 +123,11 @@ def write_comparison_patch(pinned, destination):
     from .common import replace_file
     repo = Path(pinned.get('frozen_git', {}).get('repository', pinned['repository_root']))
     destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    filesystem_path(destination.parent).mkdir(parents=True, exist_ok=True)
     pending = None
     try:
-        with tempfile.NamedTemporaryFile(mode='wb', buffering=0, prefix='.patch-',
-                suffix='.pending', dir=destination.parent, delete=False) as output:
+        with tempfile.NamedTemporaryFile(mode='wb', buffering=0,
+                dir=filesystem_path(destination.parent), delete=False) as output:
             pending = Path(output.name)
             git(repo, 'diff', '--no-relative', '--binary', '--no-color', '--no-ext-diff', '--no-textconv',
                 '--src-prefix=a/', '--dst-prefix=b/', pinned['base_sha'],
@@ -395,9 +397,14 @@ def assert_pin(root, cfg, expected):
         # Checking just the immutable facts would miss a changed build input.
         from .config import load_config
         from .workflow import checked_scan
+        from .workspace import no_links
+        base_out = no_links(expected['base_scan_path'])
+        if (base_out.parent != no_links(Path(ws.git_diff_root)/'artifacts') or
+                not _attempt_name(version_directory(ws, expected, 'base').name, base_out.name)):
+            raise ValueError('固定基准输出目录不属于本次基准')
         base_cfg, base_config = load_config(Path(expected['base_source_root']), expected['base_config_path'])
-        ws.for_results(Path(expected['base_scan_path'])).bind(base_cfg['analysis'])
-        checked_scan(Path(expected['base_source_root']), Path(expected['base_scan_path']), base_cfg,
+        ws.for_results(base_out).bind(base_cfg['analysis'])
+        checked_scan(Path(expected['base_source_root']), base_out, base_cfg,
                      base_config, with_facts=False, _report_projection=True)
 
 
@@ -1139,6 +1146,72 @@ def version_directory(workspace, pinned, side):
     return no_links(Path(workspace.worktree_root)/(side + '-' + identity))
 
 
+def _attempt_name(base_name, name):
+    return isinstance(name, str) and re.fullmatch(
+        re.escape(base_name) + r'(?:-(?:[2-9]|[1-9][0-9]+|[0-9a-f]{32}))?', name)
+
+
+def _baseline_candidate(artifacts, base_name, base_sha):
+    from .workspace import no_links
+    index = no_links(artifacts/(base_name+'.latest.json'))
+    if not filesystem_path(index).exists():
+        return no_links(artifacts/base_name)
+    reference = read_json(index)
+    if (not isinstance(reference, dict) or set(reference) != {'version', 'base_sha', 'directory'}
+            or type(reference['version']) is not int or reference['version'] != 1
+            or reference['base_sha'] != base_sha or not _attempt_name(base_name, reference['directory'])):
+        raise ValueError('基准权威库索引损坏/越界；保留历史并拒绝接管未知目录')
+    return no_links(artifacts/reference['directory'])
+
+
+def _allocate_baseline(artifacts, base_name):
+    from .workspace import no_links
+    for ordinal in count(1):
+        name = base_name if ordinal == 1 else f'{base_name}-{ordinal}'
+        path = no_links(artifacts/name)
+        try:
+            filesystem_path(path).mkdir()
+        except FileExistsError:
+            continue
+        return path
+
+
+def _copy_pinned(source, target, digest):
+    import shutil
+    import tempfile
+    from .review_archive import _publish_object
+    from .report_package import sha256
+    from .path_io import publication_io
+    directory = filesystem_path(target.parent)
+    with publication_io('复制固定证据', source, target):
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
+            temporary = Path(stream.name)
+        try:
+            shutil.copyfile(filesystem_path(source), temporary)
+            if sha256(temporary) != digest:
+                raise ValueError('基准证据归档复制校验失败；禁止发布')
+            _publish_object(temporary, target, digest)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+
+
+def probe_baseline(workspace, pinned, cache_enabled):
+    from .publication_probe import probe_publication
+    from .workspace import no_links
+    artifacts = no_links(Path(workspace.git_diff_root)/'artifacts')
+    name = version_directory(workspace, pinned, 'base').name
+    candidate = _baseline_candidate(artifacts, name, pinned['base_sha'])
+    if cache_enabled and filesystem_path(candidate/'scan.db').is_file() and filesystem_path(candidate/'scan_state.json').is_file():
+        return  # The actual full-scan entry probes if checked_scan subsequently misses.
+    for ordinal in count(2):
+        retry = no_links(artifacts/f'{name}-{ordinal}')
+        if lstat_if_present(retry) is None:
+            probe_publication(retry)  # Also covers the shorter, first attempt.
+            return
+
+
 def check_isolated_tree(source, sha, build=None, target=None):
     source = Path(source)
     label = f'（构建目标 {target}）' if target else ''
@@ -1213,6 +1286,7 @@ def prepare_current(root, out, cfg, pinned, progress):
 def prepare_base(root, out, cfg, pinned, progress, cache_stats=None, *, _frozen_current=False):
     """Persistent detached worktree: no checkout/reset/clean in user workspace."""
     from .cli import run
+    from .review_archive import write_receipt
     from .workflow import read_saved_json, file_digest, checked_scan, engine_digest, clean_report, saved_report_digest
     repo = Path(pinned['frozen_git']['repository'])
     from .workspace import context, no_links
@@ -1246,15 +1320,8 @@ def prepare_base(root, out, cfg, pinned, progress, cache_stats=None, *, _frozen_
     baseline_index = no_links(artifacts/(base_name+'.latest.json'))
     native_baseline = is_canonical(out)
     candidate = no_links(artifacts/base_name)
-    if native_baseline and baseline_index.exists():
-        reference = read_json(baseline_index)
-        if (not isinstance(reference, dict) or set(reference) != {'version','base_sha','directory'}
-                or type(reference.get('version')) is not int or reference['version'] != 1
-                or reference.get('base_sha') != pinned['base_sha']
-                or not isinstance(reference.get('directory'), str)
-                or not re.fullmatch(re.escape(base_name)+r'(?:-[a-f0-9]{32})?', reference['directory'])):
-            raise ValueError('基准权威库索引损坏/越界；保留历史并拒绝接管未知目录')
-        candidate = no_links(artifacts/reference['directory'])
+    if native_baseline:
+        candidate = _baseline_candidate(artifacts, base_name, pinned['base_sha'])
     def baseline_workspace(result):
         selected = workspace.for_results(result)
         if native_baseline:
@@ -1281,15 +1348,17 @@ def prepare_base(root, out, cfg, pinned, progress, cache_stats=None, *, _frozen_
             raise ValueError('基准版本缺少编译数据库；请使用隔离 CMake 构建或提交可重定位的真实数据库')
         # Never copy the HEAD database/build products into the baseline.
         relative_db = original_database.relative_to(directory).as_posix()
-        database = Path(workspace.git_diff_root)/'artifacts'/(base_name+'-db')/'compile_commands.json'
+        database = no_links(artifacts/(base_name+'-db')/'compile_commands.json')
         import json
         entries = relocate_paths(json.loads(git(repo, 'show', pinned['base_sha'] + ':' + relative_db)), root, base_root)
-        write_json(database, entries)
+        filesystem_path(database.parent).mkdir(parents=True, exist_ok=True)
+        write_receipt(database, entries, newline=None)
         baseline['analysis']['compile_database'] = str(database)
-    config = artifacts/(base_name+'-config')/'semantics.json'
+    config = no_links(artifacts/(base_name+'-config')/'semantics.json')
     saved_baseline = copy.deepcopy(baseline)
     saved_baseline['analysis'].pop('_workspace', None)
-    write_json(config, saved_baseline)
+    filesystem_path(config.parent).mkdir(parents=True, exist_ok=True)
+    write_receipt(config, saved_baseline, newline=None)
     progress('建立基准版本完整事实：' + pinned['base_sha'])
     base_out = Path(base_workspace.results_root)
     base_report = None
@@ -1329,12 +1398,9 @@ def prepare_base(root, out, cfg, pinned, progress, cache_stats=None, *, _frozen_
             # Canonical persistence is immutable: rerunning into an existing
             # database would update only runtime receipts, leaving old static
             # facts paired with a new checkpoint. Never mutate/move that DB.
-            if base_out.exists() and any(base_out.iterdir()):
-                import uuid
-                base_out = no_links(artifacts/(base_name+'-'+uuid.uuid4().hex))
-                base_workspace = baseline_workspace(base_out)
-                base_workspace.bind(baseline['analysis'])
-            base_out.mkdir(parents=True, exist_ok=True)
+            base_out = _allocate_baseline(artifacts, base_name)
+            base_workspace = baseline_workspace(base_out)
+            base_workspace.bind(baseline['analysis'])
             # Baselines use the same authority and solver as the current side.
             # Their identity is distinct; no current-version facts are copied.
             write_json(base_out/MARKER, dict(version=1, scan_id='base-'+pinned['base_sha'],
@@ -1343,8 +1409,12 @@ def prepare_base(root, out, cfg, pinned, progress, cache_stats=None, *, _frozen_
         with baseline_selection(_frozen_current):
             code = run(base_root, str(config), no_review=True, _cache_enabled=cfg['analysis']['git_diff']['cache_enabled'],
                        _workspace=base_workspace)
-        if code == 3 or not read_json(base_out/'result_validity.json').get('analysis_valid'):
-            raise ValueError('基准版本分析失败，差异扫描未完成；详见 ' + str(base_out))
+        validity_path = base_out/'result_validity.json'
+        validity = read_json(validity_path) if filesystem_path(validity_path).is_file() else {}
+        if code not in (0, 1, 2) or not validity.get('analysis_valid'):
+            reason = validity.get('error') or validity.get('state') or f'退出码 {code}，缺少有效性收据'
+            raise ValueError('基准版本分析失败，差异扫描未完成；' + str(reason)
+                             + '；详细堆栈 ' + str(base_out/'diagnostics/exception.log'))
         if is_canonical(base_out):
             from .config import load_config
             validated, _ = load_config(base_root, config)
@@ -1394,10 +1464,11 @@ def prepare_base(root, out, cfg, pinned, progress, cache_stats=None, *, _frozen_
             del base_facts
         from .diff_verification import completeness
         summary_completeness = completeness(summary['comparison_scope'])
-        write_json(summary_file, summary, indent=None)
+        filesystem_path(summary_file.parent).mkdir(parents=True, exist_ok=True)
+        write_receipt(summary_file, summary, compact=True, newline=None)
         manifest = dict(schema=SUMMARY_SCHEMA, key=key, complete_tus=summary_completeness['complete_tus'],
                         completeness=summary_completeness, sha256=file_digest(summary_file))
-        write_json(manifest_file, manifest)
+        write_receipt(manifest_file, manifest, newline=None)
         del summary
     summary_sha256 = manifest['sha256']
     archived = no_links(out/'git_diff/summary-cache'/summary_file.name)
@@ -1405,14 +1476,7 @@ def prepare_base(root, out, cfg, pinned, progress, cache_stats=None, *, _frozen_
         # Pins belong to immutable scan archives, never to a mutable cache.
         # Independent streaming copies keep later cache corruption/rebuilds
         # from changing already published evidence.
-        import shutil
-        from .common import replace_file
-        archived.parent.mkdir(parents=True, exist_ok=True)
-        temporary = archived.with_suffix(archived.suffix+'.pending')
-        shutil.copyfile(summary_file, temporary)
-        if file_digest(temporary) != summary_sha256:
-            raise ValueError('基准摘要归档复制校验失败；禁止发布')
-        replace_file(temporary, archived)
+        _copy_pinned(summary_file, archived, summary_sha256)
         write_json(archived.with_suffix('.manifest.json'), manifest)
         summary_file = archived
     if file_digest(summary_file) != summary_sha256:
@@ -1423,19 +1487,17 @@ def prepare_base(root, out, cfg, pinned, progress, cache_stats=None, *, _frozen_
         cache_stats.update(hit=reused, corrupt=corrupt)
     pinned['base_source_root'] = str(base_root)
     pinned['base_database_path'] = allowed_database
-    evidence = out/'git_diff/evidence'/sha
-    evidence.mkdir(parents=True, exist_ok=True)
-    database = base_out/'scan.db' if (base_out/'scan.db').is_file() else base_out/'facts.json'
-    immutable = evidence/database.name
-    if not immutable.exists():
-        import shutil
+    evidence = no_links(out/'git_diff/evidence'/sha)
+    filesystem_path(evidence).mkdir(parents=True, exist_ok=True)
+    database = base_out/'scan.db' if filesystem_path(base_out/'scan.db').is_file() else base_out/'facts.json'
+    immutable = no_links(evidence/database.name)
+    if not filesystem_path(immutable).exists():
         try:
-            os.link(database, immutable)
+            os.link(filesystem_path(database), filesystem_path(immutable))
+        except FileExistsError:
+            pass  # The destination still has to pass the digest check below.
         except OSError:
-            temp = immutable.with_suffix('.pending')
-            shutil.copyfile(database, temp)
-            from .common import replace_file
-            replace_file(temp, immutable)
+            _copy_pinned(database, immutable, sha)
     if file_digest(immutable) != sha:
         raise ValueError('不可变基准证据归档损坏；禁止发布')
     pinned['base_facts_path'] = str(immutable)
@@ -1450,8 +1512,7 @@ def prepare_base(root, out, cfg, pinned, progress, cache_stats=None, *, _frozen_
     if native_baseline:
         # A mutable locator, not a proof. Every reuse rechecks the original
         # input/config/engine/report gates; failed attempts never replace it.
-        no_links(baseline_index.with_suffix(baseline_index.suffix+'.tmp'))
-        write_json(baseline_index, dict(version=1,base_sha=pinned['base_sha'],directory=base_out.name))
+        write_receipt(baseline_index, dict(version=1,base_sha=pinned['base_sha'],directory=base_out.name))
     return summary_file
 
 

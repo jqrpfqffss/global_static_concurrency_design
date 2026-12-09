@@ -306,7 +306,7 @@ def require_git(feature):
     return status
 
 
-def read_cache(build, *, consumed_inputs=None):
+def read_cache(build, *, consumed_inputs=None, public_entries=None):
     result = {}
     def text(file):
         if consumed_inputs is None:
@@ -319,7 +319,10 @@ def read_cache(build, *, consumed_inputs=None):
             if line.startswith(('#', '//')) or '=' not in line or ':' not in line.split('=', 1)[0]:
                 continue
             key, value = line.split('=', 1)
-            result[key.split(':', 1)[0]] = value
+            name, kind = key.split(':', 1)
+            result[name] = value
+            if public_entries is not None and kind not in {'INTERNAL', 'STATIC'}:
+                public_entries[name] = (kind, value)
         # Toolchain files may set compilers as ordinary CMake variables, so
         # CMakeCache alone does not necessarily contain them. Read CMake's
         # generated literal compiler metadata; never execute project CMake code.

@@ -172,6 +172,32 @@ class CanonicalScanTests(unittest.TestCase):
         self.assertEqual(read_json(failed/'run.json')['state'], 'FAILED')
         self.assertIn('audit write failed', (failed/'diagnostics/exception.log').read_text(encoding='utf-8'))
 
+    def test_locator_publication_error_keeps_old_studio_batch(self):
+        from fastapi.testclient import TestClient
+        from ecra.studio.server import create_app
+        from ecra.review_archive import write_receipt
+        original, cfg = self.run_scan()
+        before = sha256(original/'scan.db')
+
+        def fail_global(path, row, **kwargs):
+            if path.name == 'latest-scan.json':
+                raise PermissionError('injected latest publication failure')
+            return write_receipt(path, row, **kwargs)
+
+        with patch('ecra.review_archive.write_receipt', fail_global), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(PermissionError, 'latest publication'):
+                run_canonical(self.root, self.config, no_review=True, scan_id='failed-locator')
+        self.assertEqual(output_path(self.root, cfg), original)
+        self.assertEqual(sha256(original/'scan.db'), before)
+        failed = self.data/'scans/failed-locator'
+        self.assertFalse((failed/'manifest.json').exists())
+        self.assertFalse(read_json(failed/'result_validity.json')['analysis_valid'])
+        app = create_app(self.data, token='publication-test')
+        with TestClient(app, base_url='http://127.0.0.1:8765', headers={'x-ecra-session': 'publication-test'}) as client:
+            items = client.get('/api/scans').json()['items']
+            self.assertEqual([item['scan_id'] for item in items if item['can_open']], [original.name])
+            self.assertEqual(client.get(f'/api/scans/{original.name}/summary').json()['binding']['scan_id'], original.name)
+
     def test_repeated_scan_preserves_finding_baseline_and_lock_covers_publication(self):
         from ecra.workspace import lock_path
         out,cfg=self.run_scan()

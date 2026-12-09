@@ -212,6 +212,124 @@ class MinGWTargetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'analysis\.cmake\.target.*Windows/Ninja'):
             load_config(self.root, self.profile)
 
+    def test_preflight_to_scan_accepts_regenerated_target_evidence(self):
+        from ecra.build_target_checkpoint import task_selection
+        from ecra.cmake_file_api import latest_index
+        from ecra.compilation import execute
+        from ecra.scan_persistence import run_canonical
+        from ecra.scan_store import EvidenceProvider
+        from ecra.studio.preflight import run_preflight
+
+        folder = self.data/'work/tasks/scan'
+        profile = folder/'semantics.yaml'
+        write_json(profile, self.cfg)
+        checkpoint = folder/'cmake-target-checkpoint.json'
+        with task_selection(folder):
+            check = run_preflight(profile, self.data, folder/'preflight', lambda _: None)
+            self.assertTrue(check['passed'])
+            first = read_json(checkpoint)['records']['current']
+            build = Path(first['build'])
+
+            def regenerate(argv, **kwargs):
+                result = execute(argv, **kwargs)
+                if '-S' in argv and not result.returncode:
+                    database = build/'compile_commands.json'
+                    write_json(database, list(reversed(read_json(database))))
+                    with (build/'CMakeFiles/Makefile2').open('ab') as stream:
+                        stream.write(b'\n# equivalent generated rules\n')
+                    index = latest_index(build)
+                    data = read_json(index)
+                    ref = data['reply']['client-ecra']['codemodel-v2']
+                    model = read_json(index.parent/ref['jsonFile'])
+                    config, = model['configurations']
+                    refs = config['targets']
+                    ids = {r['id']: 'generation-two-'+str(i) for i, r in enumerate(refs)}
+                    for r in refs:
+                        desc = read_json(index.parent/r['jsonFile'])
+                        desc['id'] = r['id'] = ids[r['id']]
+                        for dep in desc.get('dependencies', []):
+                            dep['id'] = ids[dep['id']]
+                        r['jsonFile'] = desc['id']+'.json'
+                        write_json(index.parent/r['jsonFile'], desc)
+                    refs.reverse()
+                    for group in config['directories'] + config['projects']:
+                        group['targetIndexes'] = [len(refs)-1-i for i in group.get('targetIndexes', [])]
+                    for obj in data['objects']:
+                        if obj['jsonFile'] == ref['jsonFile']:
+                            obj['jsonFile'] = 'codemodel-regenerated.json'
+                    ref['jsonFile'] = 'codemodel-regenerated.json'
+                    write_json(index.parent/ref['jsonFile'], model)
+                    write_json(index, data)
+                return result
+
+            with patch('ecra.compilation.execute', side_effect=regenerate):
+                code = run_canonical(self.root, profile, no_review=True, scan_id='regenerated')
+        self.assertIn(code, (0, 1, 2))
+        second = read_json(checkpoint)['records']['current']
+        for path in (build/'compile_commands.json', build/'CMakeFiles/Makefile2'):
+            self.assertNotEqual(first['inputs'][str(path)], second['inputs'][str(path)])
+        self.assertEqual(first['signature'], second['signature'])
+        self.assertEqual(second['selection']['effective_target'], 'app_elf')
+        report = EvidenceProvider(self.data/'scans/regenerated/scan.db').load('report')
+        self.assertEqual(report['coverage']['translation_units_parsed'], check['translation_units'])
+        self.assertEqual(check['translation_units'], 3)
+
+    def test_generated_header_changed_between_preflight_and_scan_is_rejected(self):
+        from ecra.build_target_checkpoint import task_selection
+        from ecra.scan_persistence import run_canonical
+        from ecra.studio.preflight import run_preflight
+
+        folder = self.data/'work/tasks/header'
+        profile = folder/'semantics.yaml'
+        write_json(profile, self.cfg)
+        with task_selection(folder):
+            check = run_preflight(profile, self.data, folder/'preflight', lambda _: None)
+            self.assertTrue(check['passed'])
+            # A build-time custom command copies this template. It isn't in cmakeFiles-v1.
+            with (self.root/'gen.h.in').open('a') as stream:
+                stream.write('#define FROM_SECOND_BUILD 1\n')
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(run_canonical(self.root, profile, no_review=True, scan_id='changed-header'), 3)
+        self.assertRegex(output.getvalue(), '实际编译输入变化.*generated.h')
+        self.assertFalse((self.data/'scans/changed-header/manifest.json').exists())
+
+    def test_existing_windows_aliases_for_the_same_source_build_and_link_map(self):
+        from ecra.build_target_checkpoint import task_selection
+        from ecra.portable import default_alias_root
+        folder = self.data/'work/tasks/aliases'
+        write_json(folder/'semantics.yaml', self.cfg)
+        with tempfile.TemporaryDirectory(dir=default_alias_root()) as parent, task_selection(folder):
+            signatures = []
+            for spelling in ('first', 'second'):
+                with patch.dict(os.environ, ECRA_PATH_ALIAS_ROOT=str(Path(parent)/spelling)), \
+                        patch('ecra.portable._BUILD_ALIASES', {}):
+                    units, info = self.prepare()
+                    self.assertEqual(len(units), 3)
+                    self.assertTrue((Path(info['compile_database']).parent/'app.map').is_file())
+                    signatures.append(read_json(folder/'cmake-target-checkpoint.json')['records']['current']['signature'])
+            self.assertEqual(signatures[0], signatures[1])
+
+    def test_v1_preflight_still_binds_the_compiler_inputs_it_verified(self):
+        from ecra.build_target_checkpoint import task_selection
+        from ecra.scan_persistence import run_canonical
+        from ecra.studio.preflight import run_preflight
+        from tests.test_build_target_checkpoint import write_v1
+        folder = self.data/'work/tasks/historical'
+        profile = folder/'semantics.yaml'
+        write_json(profile, self.cfg)
+        with task_selection(folder):
+            self.assertTrue(run_preflight(profile, self.data, folder/'preflight', lambda _: None)['passed'])
+        write_v1(folder, drop_driver=True)
+        with (self.root/'gen.h.in').open('a') as stream:
+            stream.write('#define CHANGED_ON_RETRY 1\n')
+        output = io.StringIO()
+        with task_selection(folder), redirect_stdout(output):
+            code = run_canonical(self.root, profile, no_review=True, scan_id='v1-changed-header')
+        self.assertEqual(code, 3, output.getvalue())
+        self.assertRegex(output.getvalue(), '实际编译输入变化.*generated.h')
+        self.assertFalse((self.data/'scans/v1-changed-header/manifest.json').exists())
+
     def test_selected_assembly_and_distinct_commands_for_the_same_source_are_retained(self):
         rule = self.root/'CMakeLists.txt'
         rule.write_text(rule.read_text('utf-8').replace('project(f4_fixture C)', 'project(f4_fixture C ASM)')+

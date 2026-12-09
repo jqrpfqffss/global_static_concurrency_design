@@ -114,6 +114,36 @@ def cmake_input_records(root, build):
         raise ValueError('所选目标的 CMake 构建输入无法校验，禁止发布分析结果') from exc
 
 
+def ninja_target_rows(ninja, source, build, target, timeout):
+    from .scan_stop import check_stop
+    argv = [ninja, '-C', str(build), '-t', 'compdb-targets', '-x', target]
+    check_stop()
+    proc = execute(argv, cwd=source, env=tool_environment(), timeout=timeout)
+    check_stop()
+    if proc.returncode:
+        raise ValueError('目标编译闭包读取失败；需要支持 compdb-targets 的 Ninja 和有效目标：'
+                         + target + '\n' + proc.stderr[-4000:])
+    try:
+        raw = json.loads(proc.stdout)
+        if not isinstance(raw, list) or any(not isinstance(row, dict) or
+                not all(isinstance(row.get(k), str) and row[k] for k in ('directory', 'file', 'command', 'output'))
+                for row in raw):
+            raise ValueError('无效目标编译数据库')
+        compiler_rows = []
+        for row in raw:
+            arguments = split_command(row['command'])
+            if '-c' not in arguments:
+                continue
+            if source_language(row['file'], arguments) is None:
+                raise ValueError('目标闭包含无法识别的编译语言: ' + row['file'])
+            compiler_rows.append(row)
+        if not compiler_rows:
+            raise ValueError('目标没有可解析编译单元')
+        return compiler_rows, raw, argv
+    except (ValueError, TypeError) as exc:
+        raise ValueError('目标编译闭包无效，禁止回退混用全目标数据库：' + target) from exc
+
+
 def configure_cmake(root, analysis, progress, build_firmware, *, project=None, diagnostics=None):
     """Managed CMake mode refreshes the database on every run, even if present."""
     settings = analysis['cmake']
@@ -178,7 +208,8 @@ def configure_cmake(root, analysis, progress, build_firmware, *, project=None, d
 
     allow_external = analysis.get('allow_external_toolchain', settings.get('allow_external_toolchain', False))
     from .build_execution import BUILD_EXECUTOR
-    from .build_target_checkpoint import check_previous_selection, protected_baseline, save_selection
+    from .build_target_checkpoint import (check_previous_selection, begin_reconfigure,
+                                          protected_baseline, save_selection)
     from .cmake_auto_target import eligibility
     protected = BUILD_EXECUTOR.get() is not None
     build_args = settings.get('build_args', [])
@@ -191,7 +222,8 @@ def configure_cmake(root, analysis, progress, build_firmware, *, project=None, d
                      effective_target=None, build_type=variant, reason=reason, candidates=[])
     if diagnostics is not None:
         diagnostics.update(target=None, target_selection=selection, variant=variant, cmake_steps=records)
-    prior = None if protected else check_previous_selection(root, build, resolve_target)
+    prior = None if protected else check_previous_selection(root, build, resolve_target, owned=owned,
+                                                           configured_target=configured_target)
 
     if empty:
         try:
@@ -206,12 +238,15 @@ def configure_cmake(root, analysis, progress, build_firmware, *, project=None, d
     # A cold configure executes compiler detection and writes a different
     # build graph from an incremental configure. Replay its starting state
     # only in this verified, ECRA-owned tree. Ordinary warm scans keep it.
-    if prior and prior.get('cold_configure') and owned and (disk/'CMakeCache.txt').is_file() and not will_clean:
+    if prior and owned and (prior.get('reconfiguring') or
+            prior.get('cold_configure') and (disk/'CMakeCache.txt').is_file()) and not will_clean:
         progress('原目标检查点来自首次配置；已验证原始输入，在专属构建目录中重建相同的配置条件。')
         will_clean = True
     if will_clean:
         progress('清理 CMake 构建目录…')
         previous_cache = read_cache(build)
+        if prior and owned:
+            begin_reconfigure(prior)
         clean_owned_directory(build, root)
         records.append(dict(stage='clean', command=['clean-build-tree', str(build)], exit_code=0,
                             previous_cache=previous_cache))
@@ -294,8 +329,6 @@ def configure_cmake(root, analysis, progress, build_firmware, *, project=None, d
         check_stop()
     from .cmake_file_api import FileAPI, TargetGraph, latest_index, request
     from .input_snapshot import read_consumed_text, record_consumed_file, verify_consumed_files
-    from .scan_stop import check_stop
-
     def index_stamp():
         path = latest_index(build)
         return (path, filesystem_path(path).stat().st_mtime_ns) if path is not None else None
@@ -343,32 +376,7 @@ def configure_cmake(root, analysis, progress, build_firmware, *, project=None, d
         ninja = make or cache.get('CMAKE_MAKE_PROGRAM')
         if not ninja:
             raise ValueError('指定 cmake.target 时无法确定实际 Ninja 程序')
-        argv = [ninja, '-C', build_command_path, '-t', 'compdb-targets', '-x', target]
-        check_stop()
-        proc = execute(argv, cwd=source_path, env=tool_environment(), timeout=settings.get('timeout_seconds', 600))
-        check_stop()
-        if proc.returncode:
-            raise ValueError('目标编译闭包读取失败；需要支持 compdb-targets 的 Ninja 和有效目标：'
-                             + target + '\n' + proc.stderr[-4000:])
-        try:
-            raw = json.loads(proc.stdout)
-            if not isinstance(raw, list) or any(not isinstance(row, dict) or
-                    not all(isinstance(row.get(k), str) and row[k] for k in ('directory', 'file', 'command', 'output'))
-                    for row in raw):
-                raise ValueError('无效目标编译数据库')
-            compiler_rows = []
-            for row in raw:
-                arguments = split_command(row['command'])
-                if '-c' not in arguments:
-                    continue
-                if source_language(row['file'], arguments) is None:
-                    raise ValueError('目标闭包含无法识别的编译语言: ' + row['file'])
-                compiler_rows.append(row)
-            if not compiler_rows:
-                raise ValueError('目标没有可解析编译单元')
-            return compiler_rows, raw, argv
-        except (ValueError, TypeError) as exc:
-            raise ValueError('目标编译闭包无效，禁止回退混用全目标数据库：' + target) from exc
+        return ninja_target_rows(ninja, source_path, build_command_path, target, settings.get('timeout_seconds', 600))
 
     rows, outputs, sources = [], set(), set()
     if resolve_target:
@@ -382,7 +390,8 @@ def configure_cmake(root, analysis, progress, build_firmware, *, project=None, d
             raise ValueError('编译数据库必须是非空数组')
         if owned:
             record_consumed_file(no_links(build/OWNER_MARKER), consumed)
-        if read_cache(build, consumed_inputs=consumed) != cache:
+        public_cache = {}
+        if read_cache(build, consumed_inputs=consumed, public_entries=public_cache) != cache:
             raise ValueError('CMakeCache 在目标选择时改变')
         if generator == 'Ninja':
             ninja_graph_evidence(api)
@@ -432,9 +441,10 @@ def configure_cmake(root, analysis, progress, build_firmware, *, project=None, d
         diagnostics['target'] = effective_target
     progress(f'CMake 目标选择 [{selection["source"]}]：{effective_target or "沿用原构建计划"}；{reason}')
     if consumed:
-        verify_consumed_files(consumed)
-        if not protected:
-            save_selection(root, build, selection, consumed, api.index, cold_configure=cold_configure)
+        if protected:
+            verify_consumed_files(consumed)
+        else:
+            save_selection(graph, selection, rows, generator, public_cache, cold_configure=cold_configure)
     audit_database(rows if resolve_target else None)
     if settings.get('build', True) and build_firmware:
         command = [cmake, '--build', build_command_path, '--config', variant]
@@ -621,6 +631,12 @@ def expand_response(args, directory, seen=None, files=None, consumed_inputs=None
             else:
                 from .input_snapshot import read_consumed_text
                 content = read_consumed_text(path, consumed_inputs)
+            if os.name == 'nt' and ('\n' in content or '\r' in content):
+                # GCC response files accept line breaks between arguments.
+                # CommandLineToArgvW only splits on spaces/tabs. Preserve quoted
+                # strings and escaped characters when translating the delimiters.
+                content = re.sub(r'''\\(?:\r\n|.)|"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|([\r\n]+)''',
+                                 lambda match: ' ' if match[1] else match[0], content, flags=re.S)
             parsed = split_command("ecra-dummy " + content)[1:]
             result.extend(expand_response(parsed, directory, seen | {path}, files, consumed_inputs))
         else:

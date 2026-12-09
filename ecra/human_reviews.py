@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
+from .path_io import filesystem_path, sqlite_uri
 import time
 import uuid
 
@@ -85,11 +86,11 @@ class ReviewStore:
         self.path = Path(path)
         self.binding = {key: binding[key] for key in ('scan_id', 'project_id', 'facts_hash', 'report_hash')}
         self.device = device or 'local-' + uuid.uuid4().hex
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        filesystem_path(self.path.parent).mkdir(parents=True, exist_ok=True)
         # Existing, fully upgraded ledgers only require a read transaction.
         initialize = True
-        if self.path.is_file():
-            with closing(sqlite3.connect(self.path)) as probe:
+        if filesystem_path(self.path).is_file():
+            with closing(sqlite3.connect(sqlite_uri(self.path, 'rw'), uri=True)) as probe:
                 initialize = not probe.execute("SELECT 1 FROM sqlite_master WHERE name='operations'").fetchone()
         with self.connection(initialize=initialize, write=initialize) as conn:
             old = conn.execute('SELECT scan_id,project_id,facts_hash,report_hash FROM binding').fetchone()
@@ -104,7 +105,7 @@ class ReviewStore:
         data_root=review_data_root(self.path)
         activity=DataActivity(data_root) if data_root else nullcontext()
         with activity:
-            conn = sqlite3.connect(self.path, timeout=10)
+            conn = sqlite3.connect(sqlite_uri(self.path, 'rwc'), uri=True, timeout=10)
             try:
                 conn.execute('PRAGMA foreign_keys=ON')
                 conn.execute('PRAGMA trusted_schema=OFF')
